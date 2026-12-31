@@ -13,6 +13,7 @@ class FakeFinder:
         self.num = 0
         self.rows = [self.make_row(f"/Example/Item {n}") for n in range(count)]
         self.calls = []
+        self.moved = []
         self.fail = None
         self.on_write = None
         self.before_last = False
@@ -54,6 +55,7 @@ class FakeFinder:
         elif op == "remove":
             self.rows.pop(idx)
         elif op == "move":
+            self.moved.append(r["id"])
             assert not r["special"]
             self.rows.pop(idx)
             ids.pop(idx)
@@ -125,6 +127,84 @@ class Cases(unittest.TestCase):
             self.undo()
         self.assertEqual(self.f.rows, self.orig)
         self.assertFalse(any(self.root.iterdir()))
+
+    def test_dividers_only_setup_reposition_and_undo(self):
+        self.f.rows[0]["special"] = "system"
+        self.f.rows[1]["data"] = "/Volumes/Offline/Archive"
+        self.f.rows[3]["data"] = "/Example/Archive"
+        self.orig = self.f("list")
+        self.f.before_last = True
+        items = [("a", "Local"), ("b", "NAS"), ("c", "Later")]
+        starts = {"@a": "item-1", "@b": "item-2", "@c": "@end"}
+        req = self.request(items, starts=starts)
+        preview = self.groups.preview(self.f.rows, req)
+        self.assertEqual(preview["starts"], starts)
+        self.assertEqual([g["count"] for g in preview["items"]], [1, 4, 0])
+        self.assertFalse(self.f.calls)
+        self.commit(req)
+        initial = self.f("list")
+        self.commit(
+            self.request(items, starts={**starts, "@a": "item-2", "@c": "item-4"})
+        )
+        view = self.groups.view(self.f.rows)
+        self.assertEqual(view["loose"], 1)
+        self.assertEqual([g["count"] for g in view["items"]], [0, 2, 2])
+        self.assertEqual(self.groups.load()["groups"][2]["next"], "item-4")
+        self.check_regular()
+        self.undo()
+        self.assertEqual(self.f.rows, initial)
+        self.undo()
+        self.assertEqual(self.f.rows, self.orig)
+        self.assertTrue(self.f.moved)
+        self.assertTrue(set(self.f.moved).isdisjoint(r["id"] for r in self.orig))
+
+    def test_bad_starts_and_conflicting_routes_are_read_only(self):
+        self.setup_groups()
+        before = self.f("list")
+        self.f.calls.clear()
+        items = [("a", "Alpha"), ("b", "Beta")]
+        valid = {"@a": "item-1", "@b": "item-4"}
+        for starts in (
+            None,
+            [],
+            {},
+            {"@a": "item-1"},
+            {**valid, "@other": "@end"},
+            {**valid, "@b": []},
+            {**valid, "@b": "unknown"},
+            {**valid, "@a": before[0]["id"]},
+            {**valid, "@a": "item-5"},
+        ):
+            with self.subTest(starts=starts), self.assertRaises(Problem):
+                self.commit(self.request(items, starts=starts))
+        for conflict in (dict(loose="@a"), dict(routes={"@b": "@a"})):
+            with self.assertRaises(Problem):
+                self.commit(self.request(items, starts=valid, **conflict))
+        with self.assertRaises(Problem):
+            self.commit(self.request(items[:1], starts={"@a": "item-1"}))
+        self.assertFalse(self.f.calls)
+        self.assertEqual(self.f.rows, before)
+
+    def test_divider_preview_expires_and_move_failure_rolls_back(self):
+        items = [("a", "Alpha"), ("b", "Beta")]
+        starts = {"@a": "item-1", "@b": "item-3"}
+        req = self.request(items, starts=starts)
+        token = self.groups.preview(self.f.rows, req)["token"]
+        with self.assertRaises(Problem):
+            self.groups.apply(
+                self.f.rows, dict(req, confirm=token, starts={**starts, "@b": "item-4"})
+            )
+        self.f.rows.reverse()
+        with self.assertRaises(Problem):
+            self.groups.apply(self.f.rows, dict(req, confirm=token))
+        self.f.rows.reverse()
+        self.assertFalse(self.f.calls)
+        self.f.fail = 4  # Two inserts, one successful move, then a refused move.
+        with self.assertRaisesRegex(Problem, "已恢复原布局"):
+            self.commit(req)
+        self.assertEqual(self.f.rows, self.orig)
+        self.assertFalse(self.groups.journal.exists())
+        self.assertFalse(self.root.exists())
 
     def test_adoption_is_not_implicit(self):
         self.root.mkdir()

@@ -43,6 +43,15 @@ async def run(test):
         assert draft["items"] == [] and draft["root"] == str(test.base / "Dividers")
         assert (await invoke("shares")) == {"shares": [], "automatic": False}
         assert len((await invoke("favorites", query="archive"))["items"]) == 2
+        original = (await invoke("favorites"))["items"]
+        split = dict(
+            draft,
+            items=[dict(key="@a", name="Studio"), dict(key="@b", name="Other")],
+            starts={"@a": original[0]["id"], "@b": original[3]["id"]},
+        )
+        plan = await invoke("preview_groups", draft=split)
+        assert plan["starts"] == split["starts"]
+        assert [g["count"] for g in plan["items"]] == [3, 5]
         draft.update(items=[dict(key="@new1", name="Studio")], loose="@new1")
         preview = await invoke("preview_groups", draft=draft)
         assert preview["added"] == 1 and not Path(draft["root"]).exists()
@@ -79,6 +88,17 @@ async def run(test):
         assert folder.exists() and len((await invoke("favorites"))["items"]) == 8
         assert (await invoke("groups"))["groups"] == []
         print("MCP group and favorite commits plus reverse undo passed", flush=True)
+        split["token"] = (await invoke("groups"))["draft"]["token"]
+        plan = await invoke("preview_groups", draft=split)
+        await invoke("apply_groups", draft=split, confirm=plan["token"])
+        doc = await invoke("favorites")
+        assert [r["id"] for r in doc["items"]] == [r["id"] for r in original]
+        assert [r["group"] for r in doc["items"]] == ["Studio"] * 3 + ["Other"] * 5
+        await invoke(
+            "undo", id=doc["undo"]["id"], version=doc["undo"]["version"], rev=doc["rev"]
+        )
+        assert (await invoke("favorites"))["items"] == original
+        print("MCP divider placement and undo passed", flush=True)
     async with session(test, "--volumes") as client:
         names = {tool.name for tool in (await client.list_tools()).tools}
         assert (

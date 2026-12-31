@@ -204,6 +204,31 @@ def split_order(order):
     return buckets
 
 
+def place_dividers(state, entries, starts):
+    """Cut the current sequence into runs without reordering any favorites."""
+    keys = [entry["key"] for entry in entries]
+    if not isinstance(starts, dict) or set(starts) != set(keys):
+        raise Problem("请为每个分组选择起始收藏。")
+    if any(g["key"] not in starts for g in state["config"]["groups"]):
+        raise Problem("请先单独处理需要移除的标题，再按原顺序分组。")
+    regular = [uid for uid in state["order"] if uid in state["versions"]]
+    positions = {uid: i for i, uid in enumerate(regular)}
+    positions["@end"] = len(regular)
+    buckets = {}
+    previous, cursor = LOOSE, 0
+    for key in keys:
+        uid = starts[key]
+        if not isinstance(uid, str) or uid not in positions:
+            raise Problem("请从当前普通收藏中选择起始项，或选择列表末尾。")
+        index = positions[uid]
+        if index < cursor:
+            raise Problem("各组起始收藏应按访达中的先后顺序排列。")
+        buckets[previous] = regular[cursor:index]
+        previous, cursor = key, index
+    buckets[previous] = regular[cursor:]
+    return buckets
+
+
 class Groups:
     def __init__(self, data, run, target, default_root=None, *, native=False):
         self.data = data
@@ -487,7 +512,11 @@ class Groups:
         assign = q.get("loose", LOOSE)
         if assign not in after:
             raise Problem("请选择现有收藏的去向。")
-        if assign != LOOSE:
+        if "starts" in q:
+            if routes or assign != LOOSE:
+                raise Problem("按原顺序分组时，请只指定起始收藏。")
+            after = place_dividers(state, entries, q["starts"])
+        elif assign != LOOSE:
             after[assign] = after[LOOSE] + after[assign]
             after[LOOSE] = []
         removed = []
@@ -539,6 +568,10 @@ class Groups:
             count=len(state["versions"]),
             token=fingerprint([state, desired, audit]),
         )
+        if "starts" in q:
+            preview["starts"] = q["starts"]
+            # Bind the explicit placement mode as well as the resulting layout.
+            preview["token"] = fingerprint([preview["token"], q["starts"]])
         return state, desired, preview
 
     def audit(self, state, desired, raw, recovering=False):

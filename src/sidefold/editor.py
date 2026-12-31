@@ -814,8 +814,13 @@ def change_setting(q, op, raw, doc, stack, undo):
         )
         try:
             run("move", order=order, id=key, old=raw[i]["data"], after=record["placed"])
-        except Problem:
-            if [r["id"] for r in run("list")] != final:
+        except Problem as exc:
+            actual = run("list")
+            if actual == raw and not undo:
+                raise Problem(
+                    f"{exc} 收藏顺序保持原样。若收藏已相邻，可在分组管理中选择“只移动标题”。"
+                ) from exc
+            if [r["id"] for r in actual] != final:
                 raise
         check = run("list")
         if [r["id"] for r in check] != final or check[idx]["data"] != raw[i]["data"]:

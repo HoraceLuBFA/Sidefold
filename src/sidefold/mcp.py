@@ -28,6 +28,11 @@ DRAFT = {
         },
         "routes": {"type": "object", "additionalProperties": TEXT},
         "loose": TEXT,
+        "starts": {
+            "type": "object",
+            "description": "Keep favorites in Finder order. Map every group key to a favorite ID or @end, in nondecreasing order. Keep existing groups and omit routes and loose.",
+            "additionalProperties": TEXT,
+        },
     },
     "required": ["token", "root", "pattern", "items"],
     "additionalProperties": False,
@@ -185,7 +190,11 @@ def perform(name, args):
         ]
         return {"rev": d["rev"], "items": items, "undo": d["undo"]}
     if name == "preview_groups":
-        return call("/groups/preview", args["draft"])
+        draft = args["draft"]
+        preview = call("/groups/preview", draft)
+        if "starts" in draft and preview.get("starts") != draft["starts"]:
+            raise Problem("当前服务未确认起始收藏，请更新并重新打开 Sidefold。")
+        return preview
     if name == "apply_groups":
         result = call("/groups/apply", dict(args["draft"], confirm=args["confirm"]))
     elif name == "favorite_change":
