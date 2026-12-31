@@ -103,7 +103,12 @@ class Service(unittest.TestCase):
             self.assertEqual(self.request("/list", **headers)[0], 403)
         self.assertEqual(self.request("/service.json", None, method="GET")[0], 404)
         self.assertEqual(self.request("/list", "[]")[0], 409)
-        self.assertEqual(self.request("/list", "x" * 131073)[0], 409)
+        # A server that rejects just the length can close a connection while
+        # the client is still writing. Test the two sides of the limit directly.
+        self.assertEqual(self.request("/list", "{}".ljust(131072))[0], 200)
+        status, error, _ = self.request("/list", b"", **{"Content-Length": "131073"})
+        self.assertEqual(status, 409)
+        self.assertIn("长度", json.loads(error)["error"])
         with self.assertRaises(Problem):
             self.api("/volume", {"action": "global", "enabled": True})
         self.assertFalse(self.api("/list")["autoMount"])
