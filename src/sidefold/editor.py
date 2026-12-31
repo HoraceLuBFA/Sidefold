@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 from collections import Counter
+from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -215,6 +216,35 @@ def alias_for(url):
     return digest(remote[1]) if remote else None
 
 
+def source_labels(raw):
+    """A new profile can group multiple shares before any manual alias is set."""
+    labels = dict(source_config())
+    volumes = {}
+    for item in raw:
+        path, url = bookmark_meta(item["data"])
+        if not path.startswith("/Volumes/"):
+            continue
+        remote = endpoint(url)
+        if not remote:
+            continue
+        host = remote[1]
+        key = digest(host)
+        if key in labels:
+            continue
+        try:
+            ip_address(host)
+        except ValueError:
+            label = host.removesuffix(".local")
+            if label and len(label) <= 48 and not any(ord(c) < 32 for c in label):
+                labels[key] = label
+                continue
+        volumes.setdefault(key, set()).add(path.split("/")[2])
+    for key, names in volumes.items():
+        if len(names) > 1:
+            labels[key] = "网络主机 " + key[:6]
+    return labels
+
+
 def label_source(q):
     raw = run("list")
     row = next((r for r in raw if r["id"] == q.get("id")), None)
@@ -266,7 +296,7 @@ def describe(raw):
     ids = set(plistlib.loads(managed.read_bytes())) if managed.is_file() else set()
     result = []
     group = UNASSIGNED
-    aliases = source_config()
+    aliases = source_labels(raw)
     headings = {g["id"]: g for g in groups().load()["groups"]}
     titles = folder_titles()
     mounts = mounted()

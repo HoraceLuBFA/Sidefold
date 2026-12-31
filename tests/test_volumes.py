@@ -61,6 +61,27 @@ class Volumes(unittest.TestCase):
             (None, "待核对"),
         ]:
             self.assertEqual(editor.identify(self.url, self.vol, table), state)
+
+    def test_default_labels_group_shares_by_host_and_respect_aliases(self):
+        marks = {
+            "docs": ("/Volumes/Docs", "smb://studio.local/Docs"),
+            "media": ("/Volumes/Media", "smb://studio.local/Media"),
+            "a": ("/Volumes/Backup", "smb://192.0.2.11/Backup"),
+            "b": ("/Volumes/Books", "smb://192.0.2.11/Books"),
+        }
+        self.replace("bookmark_meta", lambda key: marks[key])
+        raw = [dict(data=key) for key in marks]
+        labels = editor.source_labels(raw)
+        studio = editor.alias_for(marks["docs"][1])
+        numeric = editor.alias_for(marks["b"][1])
+        self.assertEqual(labels[studio], "studio")
+        self.assertEqual(labels[numeric], "网络主机 " + numeric[:6])
+        self.assertEqual(len(labels), 2)
+        self.replace("source_config", lambda: {studio: "Studio NAS"})
+        self.assertEqual(editor.source_labels(raw)[studio], "Studio NAS")
+        self.assertFalse((editor.ROOT / "sources.json").exists())
+
+    def test_webdav_default_port(self):
         self.assertEqual(
             editor.identify(
                 "https://storage.invalid/Data/",
