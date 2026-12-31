@@ -84,8 +84,11 @@ static void run(void) {
         }
         OSStatus status = LSSharedFileListItemMove(
             l, (__bridge LSSharedFileListItemRef)item, anchor);
-        if (status != noErr)
-          fail(@"访达未能调整该收藏的位置。");
+        if (status != noErr) {
+          // Distinguish a refused move from a stale snapshot or missing item.
+          fprintf(stderr, "访达拒绝移动该收藏（OSStatus %d）。\n", (int)status);
+          exit(2);
+        }
         output(@{@"ok" : @YES});
         return;
       }

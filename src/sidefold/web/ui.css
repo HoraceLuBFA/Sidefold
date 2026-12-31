@@ -1647,6 +1647,11 @@ aside footer .navAction svg {
   border-top: 1px solid var(--line);
   background: var(--bg);
 }
+#studioMsg:not(:empty) {
+  max-height: 22vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 #studioMsg:not(:empty),
 #settingsMsg:not(:empty) {
   font-size: 13px;

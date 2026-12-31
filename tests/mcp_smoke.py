@@ -51,9 +51,11 @@ async def run(test):
         combined = grouped["draft"]
         assert "combineSources" in combined and "starts" not in combined
         assert [s["count"] for s in grouped["sections"]] == [3, 3, 2]
-        assert (await invoke("preview_groups", draft=combined))["sections"] == grouped[
-            "sections"
-        ]
+        preview = await invoke("preview_groups", draft=combined)
+        assert preview["sections"] == grouped["sections"]
+        moves = preview["movePlan"]
+        assert moves["count"] == 1 and not moves["manual"]
+        assert [r["id"] for r in moves["risks"]] == [original[7]["id"]]
         split = dict(
             draft,
             items=[dict(key="@a", name="Studio"), dict(key="@b", name="Other")],
@@ -61,6 +63,7 @@ async def run(test):
         )
         plan = await invoke("preview_groups", draft=split)
         assert plan["starts"] == split["starts"]
+        assert "movePlan" not in plan
         assert [g["count"] for g in plan["items"]] == [3, 5]
         draft.update(items=[dict(key="@new1", name="Studio")], loose="@new1")
         preview = await invoke("preview_groups", draft=draft)

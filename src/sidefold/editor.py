@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlsplit
 
 from .groups import LOOSE, UNASSIGNED, Groups, remap_history
 from .storage import (
+    MoveRefused,
     Problem,
     atomic,
     data_path,
@@ -80,11 +81,19 @@ def run(op, **kw):
     except subprocess.TimeoutExpired:
         raise Problem("系统响应超时，请刷新后检查收藏。")
     if p.returncode:
-        raise Problem(
+        error = MoveRefused if op == "move" and p.returncode == 2 else Problem
+        raise error(
             p.stderr.decode(errors="replace").strip().split("\n")[-1][:150]
             or "访达暂时不可用，请刷新。"
         )
-    return json.loads(p.stdout)
+    result = json.loads(p.stdout)
+    if op == "list":
+        # Use the same system entry rules as the panel for preview and execution.
+        titles = folder_titles()
+        for row in result:
+            if system_item(row, target(row["data"]), titles):
+                row["pinned"] = True
+    return result
 
 
 @functools.lru_cache(maxsize=256)
@@ -300,6 +309,15 @@ def folder_titles():
     }
 
 
+def system_item(row, path, titles):
+    return (
+        bool(row["special"])
+        or not path
+        or path.endswith(".cannedSearch")
+        or path in titles
+    )
+
+
 def describe(raw):
     ids = set(plistlib.loads(managed.read_bytes())) if managed.is_file() else set()
     result = []
@@ -314,9 +332,7 @@ def describe(raw):
         heading = x["id"] in headings
         if heading:
             group = headings[x["id"]]["name"]
-        special = (
-            bool(x["special"]) or not s or s.endswith(".cannedSearch") or s in titles
-        )
+        special = system_item(x, s, titles)
         name = titles.get(s, leaf or "系统入口")
         if s.endswith("myDocuments.cannedSearch"):
             name = "最近使用"
