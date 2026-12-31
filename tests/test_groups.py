@@ -445,6 +445,56 @@ class Cases(unittest.TestCase):
         self.undo()
         self.assertEqual(self.f.rows, self.orig)
 
+    def test_external_reorder_during_placement_pauses_then_preserves_order(self):
+        for step in (1, 2, 3):
+            with self.subTest(step=step):
+                self.f.calls.clear()
+                self.f.moved.clear()
+                original = self.f("list")
+
+                def swap():
+                    if len(self.f.calls) == step:
+                        rows = self.f.rows
+                        rows[1], rows[2] = rows[2], rows[1]
+                    else:
+                        self.f.on_write = swap
+
+                self.f.on_write = swap
+                req = self.request(
+                    [("a", "Alpha"), ("b", "Beta")],
+                    starts={"@a": original[0]["id"], "@b": original[2]["id"]},
+                )
+                with self.assertRaisesRegex(Problem, "暂停写入"):
+                    self.commit(req)
+                original[1], original[2] = original[2], original[1]
+                self.assertTrue(self.groups.journal.exists())
+                self.assertEqual(len(self.f.calls), step)
+                self.assertEqual(self.f.rows[:5], original)
+                self.assertTrue(self.groups.recover())
+                self.assertEqual(self.f.rows, original)
+                self.assertFalse(self.f.moved)
+                self.assertFalse(self.groups.journal.exists())
+
+    def test_recovery_retains_external_order_with_old_headers(self):
+        self.setup_groups()
+        old = self.f("list")
+
+        def swap():
+            rows = self.f.rows
+            rows[1], rows[2] = rows[2], rows[1]
+
+        self.f.on_write = swap
+        req = self.request(
+            [("a", "Alpha"), ("b", "Beta")],
+            starts={"@a": "item-1", "@b": "item-3"},
+        )
+        with self.assertRaisesRegex(Problem, "暂停写入"):
+            self.commit(req)
+        old[1], old[2] = old[2], old[1]
+        self.assertTrue(self.groups.recover())
+        self.assertEqual(self.f.rows, old)
+        self.assertEqual(self.groups.load()["groups"][0]["next"], old[1]["id"])
+
     def test_rollback_keeps_concurrent_edit(self):
         self.f.on_write = lambda: self.f.rows.append(self.f.make_row("/Other"))
         with self.assertRaises(Problem):
