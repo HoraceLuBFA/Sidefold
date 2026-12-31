@@ -52,12 +52,17 @@ function updateStudioAccess() {
     message("请暂停拖排，关闭窗口后重新打开分组管理，核对恢复记录。");
     return;
   }
-  if (draft.token === g.token) return;
+  if (draft.token === g.token) {
+    if (draft.checkingOrder)
+      message("访达已回到原顺序，请返回编辑后重新检查。");
+    return;
+  }
+  if (studioMode === "apply") $("studioApply").disabled = true;
   if (studioMode !== "apply" || !draft.expected) {
     message("访达已变化，请关闭后重新载入分组。");
     return;
   }
-  $("studioApply").disabled = true;
+  draft.checkingOrder = true;
   const expected = draft.expected;
   const byId = new Map(expected.map((r) => [r.id, r]));
   if (
@@ -69,6 +74,7 @@ function updateStudioAccess() {
         !old ||
         row.version !== old.version ||
         row.hidden !== old.hidden ||
+        row.reason !== old.reason ||
         row.header !== old.header
       );
     })
@@ -422,6 +428,7 @@ function destinations() {
 function editDraft() {
   reviewed = null;
   draft.expected = null;
+  draft.checkingOrder = false;
   studioMode = "draft";
   message();
   flipBusy(false);

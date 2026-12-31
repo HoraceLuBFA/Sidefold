@@ -13,7 +13,7 @@ from pathlib import Path
 
 from sidefold import editor as app
 from sidefold.groups import LOOSE
-from sidefold.storage import MoveRefused, atomic, read
+from sidefold.storage import MoveRefused, SnapshotChanged, atomic, read
 
 
 def signature(rows):
@@ -131,6 +131,20 @@ def exercise_refusal(initial):
     d = app.dispatch("/add", dict(path=str(folder), header=header, rev=d["rev"]))
     entry = next(r for r in d["rows"] if r["path"] == str(folder))
     before = signature(app.run("list"))
+    # The list has at least two disposable titles and the new sample.
+    try:
+        app.run(
+            "move",
+            order=[],
+            id=entry["id"],
+            old=next(data for uid, data, _ in before if uid == entry["id"]),
+            after="",
+        )
+    except SnapshotChanged:
+        assert signature(app.run("list")) == before
+        print("PASS stale order rejected before native move", flush=True)
+    else:
+        raise AssertionError("Stale move accepted")
     native = app.run
     blocked = []
 

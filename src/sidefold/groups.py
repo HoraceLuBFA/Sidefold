@@ -12,7 +12,16 @@ import time
 import uuid
 from pathlib import Path
 
-from .storage import MoveRefused, Problem, atomic, digest, fingerprint, norm, read
+from .storage import (
+    MoveRefused,
+    Problem,
+    SnapshotChanged,
+    atomic,
+    digest,
+    fingerprint,
+    norm,
+    read,
+)
 
 DEFAULT = "━━ {name} ━━"
 STYLES = [
@@ -208,12 +217,14 @@ def fixed_rows(raw):
     return {r["id"] for r in raw if r.get("special") or r.get("pinned")}
 
 
-def row_flags(raw, regular):
-    return {
-        r["id"]: (r.get("hidden"), r.get("special"), r.get("pinned"))
-        for r in raw
-        if r["id"] in regular
-    }
+def row_flags(raw):
+    return {r["id"]: (r.get("hidden"), r.get("special"), r.get("pinned")) for r in raw}
+
+
+def flags_changed(before, after):
+    # A group edit may legitimately insert or retire titles.
+    old, new = row_flags(before), row_flags(after)
+    return any(old[k] != new[k] for k in old.keys() & new.keys())
 
 
 def same_relative_order(order, target, keys):
@@ -379,6 +390,9 @@ class Groups:
         map_id = {g["id"]: g["key"] for g in cfg["groups"]}
         return dict(
             config=cfg,
+            # Bind review to visibility and system status without changing
+            # logical equality for pre-existing undo records.
+            flags=fingerprint(row_flags(raw)),
             order=[map_id.get(r["id"], r["id"]) for r in raw],
             versions={r["id"]: digest(r["data"]) for r in raw if r["id"] not in map_id},
         )
@@ -1027,12 +1041,18 @@ class Groups:
                 try:
                     self.run("move", order=order, id=uid, old=data[uid], after=previous)
                 except MoveRefused as exc:
+                    # Disown the refused move before a potentially failing read.
+                    if uid in regular:
+                        if first_attempt:
+                            candidates.remove(uid)
+                        tx["regularMove"] = tx["regularMove"][:1]
+                        atomic(self.journal, tx)
                     # An OSStatus alone says nothing about the actual state of the list.
                     current = self.run("list")
                     if (
                         [r["id"] for r in current] != order
                         or any(r["data"] != data[r["id"]] for r in current)
-                        or row_flags(current, regular) != row_flags(raw, regular)
+                        or flags_changed(raw, current)
                     ):
                         tx["externalEdit"] = True
                         atomic(self.journal, tx)
@@ -1041,10 +1061,6 @@ class Groups:
                         raise Problem(
                             f"分隔标题“{Path(self.target(data[uid])).name}”移动失败。{exc}"
                         ) from exc
-                    if first_attempt:
-                        candidates.remove(uid)
-                    tx["regularMove"] = tx["regularMove"][:1]
-                    atomic(self.journal, tx)
                     # Each refusal strictly enlarges the fixed set. Never retry that row.
                     fixed.add(uid)
                     refused.append(uid)
@@ -1164,6 +1180,8 @@ class Groups:
                 # Allow the Finder file observers to switch to the new folders.
                 time.sleep(0.8)
                 final = self.run("list")
+            if flags_changed(raw, final):
+                raise SnapshotChanged("收藏显示状态或系统入口已变化。")
             if any(
                 i["kind"] != "content" for i in self.inspect(final, desired["config"])
             ):
@@ -1186,6 +1204,9 @@ class Groups:
                     remap_history(stack, previous[g["key"]], g["id"])
             self._finish(tx, actual, stack)
         except Exception as exc:
+            if isinstance(exc, SnapshotChanged):
+                tx["externalEdit"] = True
+                atomic(self.journal, tx)
             try:
                 self.recover(automatic=True)
             except Exception as failure:

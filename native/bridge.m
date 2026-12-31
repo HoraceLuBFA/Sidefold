@@ -12,6 +12,11 @@ static void fail(NSString *msg) {
   fprintf(stderr, "%s\n", msg.UTF8String);
   exit(1);
 }
+static void stale(NSString *msg) {
+  // The native mutation was never attempted. Do not undo another writer.
+  fprintf(stderr, "%s\n", msg.UTF8String);
+  exit(3);
+}
 static NSString *uid(id it) {
   return [[it valueForKey:@"identifier"] UUIDString];
 }
@@ -66,15 +71,18 @@ static void run(void) {
     for (id it in items)
       [order addObject:uid(it)];
     if (![order isEqual:q[@"order"]])
-      fail(@"边栏顺序已改变，请刷新后重试。");
+      stale(@"边栏顺序已改变，请刷新后重试。");
     if ([op isEqual:@"remove"] || [op isEqual:@"move"]) {
       NSUInteger index = [order indexOfObject:q[@"id"]];
       if (index == NSNotFound)
         fail(@"收藏已移除。");
       id item = items[index];
       if (![[mark(item) base64EncodedStringWithOptions:0] isEqual:q[@"old"]])
-        fail(@"收藏目标已改变，请重新选择。");
+        stale(@"收藏目标已改变，请重新选择。");
       if ([op isEqual:@"move"]) {
+        NSDictionary *props = [item valueForKey:@"properties"];
+        if ([props[@"com.apple.LSSharedFileList.SpecialItemIdentifier"] length])
+          stale(@"请保留访达系统入口的位置。");
         LSSharedFileListItemRef anchor = kLSSharedFileListItemBeforeFirst;
         if ([q[@"after"] length]) {
           NSUInteger i = [order indexOfObject:q[@"after"]];

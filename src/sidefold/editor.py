@@ -22,6 +22,7 @@ from .groups import LOOSE, UNASSIGNED, Groups, remap_history
 from .storage import (
     MoveRefused,
     Problem,
+    SnapshotChanged,
     atomic,
     data_path,
     digest,
@@ -81,7 +82,11 @@ def run(op, **kw):
     except subprocess.TimeoutExpired:
         raise Problem("系统响应超时，请刷新后检查收藏。")
     if p.returncode:
-        error = MoveRefused if op == "move" and p.returncode == 2 else Problem
+        error = Problem
+        if p.returncode == 3:
+            error = SnapshotChanged
+        elif op == "move" and p.returncode == 2:
+            error = MoveRefused
         raise error(
             p.stderr.decode(errors="replace").strip().split("\n")[-1][:150]
             or "访达暂时不可用，请刷新。"

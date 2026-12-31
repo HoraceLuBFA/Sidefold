@@ -193,6 +193,29 @@ class Cases(unittest.TestCase):
         self.assertEqual(self.f.rows, before)
         self.assertFalse(self.groups.journal.exists())
 
+    def test_undo_lost_reply_after_write_preserves_history_for_retry(self):
+        request = self.swap_request()
+        old = self.f("list")
+        self.commit(request)
+        applied = self.f("list")
+        history = read(self.groups.history)
+
+        def lost_reply(op, **kw):
+            result = self.f(op, **kw)
+            if op == "move" and kw["id"] in {"item-4", "item-5"}:
+                self.groups.run = self.f
+                raise Problem("timeout after write")
+            return result
+
+        self.groups.run = lost_reply
+        with self.assertRaisesRegex(Problem, "timeout after write"):
+            self.undo()
+        self.assertEqual(self.f.rows, applied)
+        self.assertEqual(read(self.groups.history), history)
+        self.assertFalse(self.groups.journal.exists())
+        self.undo()
+        self.assertEqual(self.f.rows, old)
+
     def test_conflicting_refusals_rollback_only_our_moves(self):
         for row in self.f.rows:
             row["data"] = "/Volumes/Storage" + row["data"]
@@ -237,6 +260,69 @@ class Cases(unittest.TestCase):
         self.assertEqual([r for r in self.f.rows if r in self.orig], current)
         self.assertEqual(attempts.count("item-4"), 1)
 
+    def test_native_stale_order_matching_intended_move_is_not_rolled_back(self):
+        request = self.swap_request()
+
+        def concurrent(op, **kw):
+            if op == "move" and kw["id"] == "item-4":
+                self.groups.run = self.f
+                self.f(op, **kw)  # The user made the same move before the native call.
+                stale = subprocess.CompletedProcess([], 3, stderr=b"stale")
+                with (
+                    patch.object(editor, "DEMO", False),
+                    patch.object(editor.subprocess, "run", return_value=stale),
+                ):
+                    return editor.run(op, **kw)
+            return self.f(op, **kw)
+
+        self.groups.run = concurrent
+        with self.assertRaisesRegex(Problem, "暂停写入"):
+            self.commit(request)
+        current = [r for r in self.f.rows if r in self.orig]
+        self.assertEqual(current[0]["id"], "item-4")
+        self.groups.recover()
+        self.assertEqual([r for r in self.f.rows if r in self.orig], current)
+
+    def test_refusal_and_failed_reread_never_claim_a_user_move(self):
+        request = self.swap_request()
+        failed = False
+
+        def interrupted(op, **kw):
+            nonlocal failed
+            if failed and op == "list":
+                self.groups.run = self.f
+                raise Problem("timeout")
+            if op == "move" and kw["id"] == "item-4":
+                self.f(op, **kw)
+                failed = True
+                raise MoveRefused("refused")
+            return self.f(op, **kw)
+
+        self.groups.run = interrupted
+        with self.assertRaisesRegex(Problem, "暂停写入"):
+            self.commit(request)
+        self.groups.recover()
+        self.assertEqual(next(r for r in self.f.rows if r in self.orig)["id"], "item-4")
+
+    def test_visibility_change_invalidates_review_and_final_check(self):
+        request = self.swap_request()
+        preview = self.groups.preview(self.f("list"), request)
+        self.f.rows[1]["hidden"] = True
+        with self.assertRaisesRegex(Problem, "变化|预览"):
+            self.groups.apply(self.f("list"), dict(request, confirm=preview["token"]))
+        self.assertFalse(self.f.moved)
+        self.f.rows[1]["hidden"] = False
+
+        def change_visibility():
+            self.f.rows[1]["hidden"] = True
+
+        self.f.on_write = change_visibility
+        with self.assertRaisesRegex(Problem, "暂停写入"):
+            self.commit(request)
+        self.assertTrue(self.groups.journal.exists())
+        self.groups.recover()
+        self.assertTrue(next(r for r in self.f.rows if r["id"] == "item-1")["hidden"])
+
     def test_refusal_with_changed_bookmark_stops(self):
         request = self.swap_request()
 
@@ -280,6 +366,9 @@ class Cases(unittest.TestCase):
         self.assertNotIn("item-1", attempts)
         self.assertEqual(self.f.rows, before)
         next(r for r in before if r["id"] == "item-5")["special"] = "system"
+        with self.assertRaisesRegex(Problem, "边栏已变化"):
+            self.groups.preview(before, request)
+        request["token"] = self.groups.view(before)["token"]
         with self.assertRaisesRegex(Problem, "系统入口"):
             self.groups.preview(before, request)
 
