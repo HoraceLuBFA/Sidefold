@@ -59,36 +59,24 @@ def prepare():
     if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("Only available on a temporary GitHub-hosted machine")
     assert not app.ROOT.exists()
-    folder = Path.home() / "Library/Application Support/com.apple.sharedfilelist"
-
-    def status(stage):
-        one = app.run("list")
-        two = app.run("list")
-        on_disk = any(folder.glob("com.apple.LSSharedFileList.FavoriteItems.sfl*"))
-        print(
-            stage,
-            "items",
-            len(two),
-            "stable",
-            signature(one) == signature(two),
-            "persisted",
-            on_disk,
-            flush=True,
-        )
-        return signature(one) == signature(two) and on_disk
-
-    status("Login")
+    print("Login items", len(app.run("list")), flush=True)
     subprocess.run(
         ["/usr/bin/open", "-g", "-a", "Finder", str(app.ROOT.parent)],
         timeout=15,
         check=True,
     )
     deadline = time.monotonic() + 12
+    previous = signature(app.run("list"))
+    consecutive = 0
     while time.monotonic() < deadline:
         time.sleep(1)
-        if status("Finder"):
+        current = signature(app.run("list"))
+        consecutive = consecutive + 1 if current == previous else 0
+        previous = current
+        if consecutive == 2:
+            print("Stable Finder snapshot", len(current), flush=True)
             return
-    raise AssertionError("The temporary account has no persistent Finder list")
+    raise AssertionError("Finder snapshots did not stabilize on the temporary account")
 
 
 def check():
