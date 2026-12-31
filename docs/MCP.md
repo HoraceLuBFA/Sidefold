@@ -48,7 +48,7 @@
 2. 重新读取 `groups`。仅在状态正常且 `groups.draft.token` 与 `assisted.draft.token` 完全一致时，将 **原样的** `assisted.draft` 交给 `preview_groups`。有差异时请核对现场，保留原草稿中的校验值。
 3. 核对新预览含 `starts`、无 `movePlan`，各组数量符合预期。确认后向 `apply_groups` 传入这份标题草稿和新预览的令牌。核对最终 `movePlan.order`。此步的 `undo` 仅撤销标题调整，普通收藏留在访达拖排后的位置。
 
-1.1.1 沿用 1.1.0 的工具名、输入参数和权限开关。`movePlan` 是可选返回字段。升级后重新连接 MCP 并获取新的草稿和预览令牌。隐藏状态和系统入口也参与预览校验。
+1.2.0 沿用 1.1.1 的工具名、输入参数和权限开关。`movePlan` 与 `assisted` 均为可选字段。旧服务缺少分步方案时可沿用 `manual`。若 `favorites.undo.titlesOnly` 为真，请明确告知用户撤销仅还原标题。升级后重新连接 MCP，获取新草稿和预览令牌。令牌随顺序、配置、标题和普通收藏书签、显示与系统标志变化而变化。重新添加同路径的收藏后请丢弃旧草稿。网络卷访问检查由用户在面板发起，MCP 权限保持原样。
 
 `favorite_change` 需要最新的 `rev`。除新增外还需普通收藏的 `id` 和 `version`。新增与移动的 `header` 使用分组的访达 `id` 或 `@loose`。新增和改路径用 `path`，移动可以用 `before` 指定组内目标收藏的 `id`。保护开关使用布尔值 `enabled`。
 
