@@ -20,6 +20,40 @@ def signature(rows):
     return [(row["id"], row["data"], row.get("special", "")) for row in rows]
 
 
+def trace_native_writes():
+    """Report positions only. Never emit a real bookmark, UUID or path."""
+    run = app.run
+
+    def traced(op, **kwargs):
+        if op in ("list", "make"):
+            return run(op, **kwargs)
+        expected = kwargs.get("order", [])
+        result = {}
+        try:
+            result = run(op, **kwargs)
+            return result
+        finally:
+            actual = [row["id"] for row in run("list")]
+            uid = result.get("id", kwargs.get("id"))
+            print(
+                "Native",
+                op,
+                "requested",
+                kwargs.get("index"),
+                "prior size",
+                len(expected),
+                "read size",
+                len(actual),
+                "position",
+                actual.index(uid) if uid in actual else None,
+                "other IDs stable",
+                [i for i in actual if i != uid] == [i for i in expected if i != uid],
+                flush=True,
+            )
+
+    app.run = traced
+
+
 def prepare():
     """Test a disposable hosted desktop after its first actual Finder launch."""
     if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
@@ -159,6 +193,8 @@ if __name__ == "__main__":
         or app.ROOT.name != "Roundtrip"
     ):
         raise SystemExit("Explicit scratch directory and opt-in required.")
+    if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+        trace_native_writes()
     {"exercise": exercise, "finish": finish, "restore": restore, "prepare": prepare}[
         sys.argv[1]
     ]()

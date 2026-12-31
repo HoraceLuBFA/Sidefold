@@ -2,6 +2,16 @@ name: Verify macOS
 on:
   workflow_dispatch:
     inputs:
+      systems:
+        description: Hosted macOS images
+        type: choice
+        default: '["macos-15-intel","macos-26"]'
+        options:
+          - '["macos-15-intel","macos-26"]'
+          - '["macos-15-intel"]'
+          - '["macos-26"]'
+          - '["macos-15"]'
+          - '["macos-26-intel"]'
       package:
         description: Verify the matching GitHub Release zip as well
         type: boolean
@@ -15,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15-intel, macos-26]
+        runner: ${{ fromJSON(inputs.systems) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 12
     env:
