@@ -126,6 +126,23 @@ def exercise():
     app.initialize()
     baseline = app.run("list")
     atomic(app.ROOT / "original.json", baseline)
+    if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and baseline:
+        # Only on a disposable account: try placing a title before system items.
+        suggestion = app.dispatch("/groups/suggest", {})["draft"]
+        suggestion["root"] = str(app.ROOT.parent / "Dividers A")
+        plan = app.dispatch("/groups/preview", suggestion)
+        result = app.dispatch("/groups/apply", dict(suggestion, confirm=plan["token"]))
+        headers = {g["id"] for g in result["groups"]["items"]}
+        assert headers and result["rows"][0]["header"]
+        assert signature(
+            [r for r in app.run("list") if r["id"] not in headers]
+        ) == signature(baseline)
+        op = result["undo"]
+        app.dispatch(
+            "/undo", dict(id=op["id"], version=op["version"], rev=result["rev"])
+        )
+        assert signature(app.run("list")) == signature(baseline)
+        print("PASS source suggestion before system favorites and undo", flush=True)
     initial = [("A", "Sidefold Test A"), ("B", "Sidefold Test B")]
     d = change(draft(initial))
     assert len(d["rows"]) == len(baseline) + 2

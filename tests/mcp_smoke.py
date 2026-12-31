@@ -38,12 +38,22 @@ async def run(test):
     async with session(test) as client:
         tools = (await client.list_tools()).tools
         assert all(t.annotations.readOnlyHint for t in tools)
-        assert len(tools) == 4
+        assert len(tools) == 5
         draft = (await invoke("groups"))["draft"]
         assert draft["items"] == [] and draft["root"] == str(test.base / "Dividers")
         assert (await invoke("shares")) == {"shares": [], "automatic": False}
         assert len((await invoke("favorites", query="archive"))["items"]) == 2
         original = (await invoke("favorites"))["items"]
+        proposal = await invoke("suggest_groups")
+        assert [s["count"] for s in proposal["sections"]] == [3, 2, 2, 1]
+        assert proposal["repeats"] == 1
+        grouped = await invoke("suggest_groups", combine=True)
+        combined = grouped["draft"]
+        assert "combineSources" in combined and "starts" not in combined
+        assert [s["count"] for s in grouped["sections"]] == [3, 3, 2]
+        assert (await invoke("preview_groups", draft=combined))["sections"] == grouped[
+            "sections"
+        ]
         split = dict(
             draft,
             items=[dict(key="@a", name="Studio"), dict(key="@b", name="Other")],
@@ -58,7 +68,7 @@ async def run(test):
         print("MCP read-only tools and preview passed", flush=True)
     async with session(test, "--write") as client:
         names = {tool.name for tool in (await client.list_tools()).tools}
-        assert len(names) == 7 and "share_action" not in names
+        assert len(names) == 8 and "share_action" not in names
         error = await client.call_tool(
             "apply_groups", dict(draft=draft, confirm="expired")
         )
@@ -99,10 +109,22 @@ async def run(test):
         )
         assert (await invoke("favorites"))["items"] == original
         print("MCP divider placement and undo passed", flush=True)
+        combined = (await invoke("suggest_groups", combine=True))["draft"]
+        plan = await invoke("preview_groups", draft=combined)
+        await invoke("apply_groups", draft=combined, confirm=plan["token"])
+        doc = await invoke("favorites")
+        assert [r["id"] for r in doc["items"]] == [
+            original[i]["id"] for i in (0, 1, 2, 3, 4, 7, 5, 6)
+        ]
+        await invoke(
+            "undo", id=doc["undo"]["id"], version=doc["undo"]["version"], rev=doc["rev"]
+        )
+        assert (await invoke("favorites"))["items"] == original
+        print("MCP source suggestions, combine and undo passed", flush=True)
     async with session(test, "--volumes") as client:
         names = {tool.name for tool in (await client.list_tools()).tools}
         assert (
-            "share_action" in names and "apply_groups" not in names and len(names) == 5
+            "share_action" in names and "apply_groups" not in names and len(names) == 6
         )
         print("Independent volume permissions passed", flush=True)
 

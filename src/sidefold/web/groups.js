@@ -85,6 +85,8 @@ function openStudio() {
     if (g.loose) draft.loose = draft.items[0].key;
   }
   $("titlesOnly").checked = false;
+  $("restoreDraft").hidden = true;
+  $("suggestSources").disabled = !draft.favorites.length || g.pending;
   let offset = g.loose;
   for (const item of draft.items) {
     draft.starts.set(item.key, item.key === draft.loose ? 0 : offset);
@@ -477,6 +479,107 @@ function previewRows(r) {
     $("reviewRows").append(line);
   }
 }
+function rangeText(section) {
+  return (
+    section.ranges.map(([a, b]) => (a === b ? a : a + "–" + b)).join("、") ||
+    "空组"
+  );
+}
+async function suggestSources(combine = false) {
+  if (panelBusy) return;
+  flipBusy(true);
+  try {
+    const proposal = await api("groups/suggest", { combine });
+    if (proposal.draft.token !== draft.token)
+      throw Error("访达已变化，请关闭后重新载入分组。");
+    reviewed = proposal;
+    reviewMode(
+      "suggest",
+      "按来源建议分组",
+      $("folderRoot").value.trim(),
+      combine ? "检查归并" : "填入草稿",
+    );
+    detail(
+      "基于访达中已保存的 " +
+        draft.favorites.length +
+        " 项收藏。保留已有标题和空组，在每组内识别来源。",
+    );
+    if (proposal.repeats) {
+      const switcher = btn(
+        combine ? "改为保留原顺序" : "预览归并同源区段",
+        () => suggestSources(!combine),
+      );
+      switcher.className = "sourceSwitch";
+      $("reviewDiff").append(switcher);
+    }
+    detail(
+      combine
+        ? "归并会移动普通收藏。下方列出每组包含的原始序号，离线共享可能拒绝移动。"
+        : "保留当前顺序。同一来源分散在多处时分别列出。填入后可修改组名和起点，或还原草稿。",
+    );
+    for (const section of proposal.sections) {
+      const line = el("div", "previewLine");
+      const name = el("div", "sourceName", section.name);
+      const samples = section.ranges.map(([a]) => {
+        const row = draft.favorites[a - 1];
+        return row.duplicate && row.path ? row.path : row.name;
+      });
+      name.append(
+        el(
+          "div",
+          "sub",
+          samples.length
+            ? "原序号 " + rangeText(section) + " · 起点 " + samples.join("、")
+            : "保留原有空组",
+        ),
+      );
+      line.append(icon("folder"), name, el("small", "", section.count + " 项"));
+      $("reviewRows").append(line);
+    }
+  } catch (e) {
+    message(e.message);
+  } finally {
+    flipBusy(false);
+  }
+}
+$("suggestSources").onclick = () => suggestSources();
+function fillSuggestion(plan) {
+  const existing = new Map(draft.original.items.map((x) => [x.key, x]));
+  const indices = new Map(draft.favorites.map((r, i) => [r.id, i]));
+  indices.set("@end", draft.favorites.length);
+  const starts = new Map(
+    plan.items.map(({ key }) => [key, indices.get(plan.starts[key])]),
+  );
+  if ([...starts.values()].includes(undefined))
+    throw Error("起始收藏已变化，请重新载入。");
+  draft.backup ??= {
+    items: draft.items,
+    starts: draft.starts,
+    loose: draft.loose,
+    routes: draft.routes,
+    checked: $("titlesOnly").checked,
+  };
+  draft.items = plan.items.map((x) => ({
+    count: 0,
+    ...existing.get(x.key),
+    ...x,
+  }));
+  draft.starts = starts;
+  draft.loose = loose;
+  draft.routes = {};
+  $("titlesOnly").checked = true;
+  $("restoreDraft").hidden = false;
+  editDraft();
+  message("已填入建议。核对名称和起点后，点击“检查更改”。");
+}
+$("restoreDraft").onclick = () => {
+  const { checked, ...saved } = draft.backup;
+  Object.assign(draft, saved);
+  delete draft.backup;
+  $("titlesOnly").checked = checked;
+  $("restoreDraft").hidden = true;
+  editDraft();
+};
 $("discover").onclick = async () => {
   if (panelBusy) return;
   flipBusy(true);
@@ -511,9 +614,22 @@ async function performLayout() {
   flipBusy(true);
   message("正在检查…");
   try {
-    if (studioMode === "draft") {
-      const body = bodyDraft(),
+    if (studioMode === "suggest" && reviewed.draft.starts) {
+      fillSuggestion(reviewed.draft);
+      return;
+    }
+    if (studioMode === "draft" || studioMode === "suggest") {
+      const body =
+          studioMode === "suggest"
+            ? {
+                ...reviewed.draft,
+                root: $("folderRoot").value.trim(),
+                pattern: $("pattern").value,
+              }
+            : bodyDraft(),
         r = await api("groups/preview", body);
+      if (body.combineSources && r.combineSources !== body.combineSources)
+        throw Error("请更新并重新打开 Sidefold，再预览来源归并。");
       if (body.starts && !r.starts)
         throw Error("请更新并重新打开 Sidefold，再按原顺序分组。");
       reviewed = { ...body, confirm: r.token };
@@ -521,9 +637,14 @@ async function performLayout() {
         "apply",
         "即将同步 " + r.items.length + " 个分组",
         r.root,
-        "应用到访达",
+        r.combineSources ? "确认归并并移动收藏" : "应用到访达",
       );
       if (r.starts) detail("只调整分隔标题，所有普通收藏保持原顺序。");
+      if (r.combineSources) {
+        detail("将移动普通收藏以归并同一来源。各组内按原顺序排列。");
+        for (const s of r.sections)
+          detail(s.name + " · 原序号 " + rangeText(s));
+      }
       detail(
         "保留 " +
           r.count +

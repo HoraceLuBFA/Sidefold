@@ -28,6 +28,10 @@ DRAFT = {
         },
         "routes": {"type": "object", "additionalProperties": TEXT},
         "loose": TEXT,
+        "combineSources": {
+            **TEXT,
+            "description": "Only from suggest_groups(combine=true). Reorders ordinary favorites within existing groups. Do not mix with starts, loose or routes.",
+        },
         "starts": {
             "type": "object",
             "description": "Keep favorites in Finder order. Map every group key to a favorite ID or @end, in nondecreasing order. Keep existing groups and omit routes and loose.",
@@ -73,6 +77,11 @@ def catalog(write, volumes):
         {"query": TEXT},
     )
     add("shares", "List aggregate network volume state. Never initiates a connection.")
+    add(
+        "suggest_groups",
+        "Suggest a draft from adjacent device sources, preserving existing group boundaries. Default keeps all favorite positions. Optional combine=true proposes moving scattered favorites. Review sections and preview before applying.",
+        {"combine": {"type": "boolean"}},
+    )
     add(
         "preview_groups",
         "Validate a draft and return the exact file plan and preview token. No mutation.",
@@ -189,11 +198,18 @@ def perform(name, args):
             )
         ]
         return {"rev": d["rev"], "items": items, "undo": d["undo"]}
+    if name == "suggest_groups":
+        return call("/groups/suggest", args)
     if name == "preview_groups":
         draft = args["draft"]
         preview = call("/groups/preview", draft)
         if "starts" in draft and preview.get("starts") != draft["starts"]:
             raise Problem("当前服务未确认起始收藏，请更新并重新打开 Sidefold。")
+        if (
+            "combineSources" in draft
+            and preview.get("combineSources") != draft["combineSources"]
+        ):
+            raise Problem("当前服务未确认来源归并，请更新并重新打开 Sidefold。")
         return preview
     if name == "apply_groups":
         result = call("/groups/apply", dict(args["draft"], confirm=args["confirm"]))

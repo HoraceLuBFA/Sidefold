@@ -25,6 +25,7 @@
 | `mcp` | `favorites` | 查询普通收藏、路径、版本和上次可撤销操作。可传 `query`，空格分隔多个关键词。 |
 | `mcp` | `shares` | 查看已登记的共享和状态。读取动作只查询本机。 |
 | `mcp` | `preview_groups` | 校验分组草稿，返回目录计划与预览令牌。 |
+| `mcp` | `suggest_groups` | 按来源生成可预览的草稿和各段的原始序号。 |
 | 增加 `--write` | `apply_groups`、`favorite_change`、`undo` | 提交分组、增删或移动收藏、修改路径与显示保护、撤销。 |
 | 增加 `--volumes` | `share_action` | 对当前清单中的共享挂载或正常卸载。 |
 
@@ -38,6 +39,12 @@
 4. 调用 `favorites({})` 检查结果。撤销时向 `undo` 提交顶层 `rev` 和返回的 `undo.id`、`undo.version`。撤销后即使组名和顺序恢复原样，目录状态也可能已经变化。再次提交前请重新读取草稿并预览。
 
 `favorite_change` 需要最新的 `rev`。除新增外还需普通收藏的 `id` 和 `version`。新增与移动的 `header` 使用分组的访达 `id` 或 `@loose`。新增和改路径用 `path`，移动可以用 `before` 指定组内目标收藏的 `id`。保护开关使用布尔值 `enabled`。
+
+### 自动识别来源
+
+先调用 `suggest_groups({})`。返回的 `sections` 按顺序列出标题、收藏数量和从 1 开始的闭区间 `ranges`，`repeats` 是各组中同一来源再次出现的区段数。把 `draft` 传给 `preview_groups`，核对起点与目录计划。默认草稿只移动分隔标题，可以先修改名称、目录和样式。
+
+如需比较归并方案，且 `repeats` 大于零，可另行调用 `suggest_groups({"combine": true})`。该草稿含 `combineSources`，需要保留原有键和顺序。每个已有组内，同源收藏按出现顺序集中到一起。请展示原始区段和将发生的重排，确认用户选择了移动普通收藏，再使用对应预览令牌和 `--write` 权限提交。切换方案后重新预览。
 
 ### 按当前顺序只移动标题
 
