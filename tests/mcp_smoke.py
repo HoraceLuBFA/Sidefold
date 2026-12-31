@@ -1,0 +1,96 @@
+"""Optional interoperability test using the official MCP Python SDK 1.x.
+No real Finder writes. Run with PYTHONPATH=src python tests/mcp_smoke.py.
+"""
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from test_service import Service
+
+
+@asynccontextmanager
+async def session(test, *args):
+    params = StdioServerParameters(
+        command=test.cli[0],
+        args=test.cli[1:] + ["mcp", *args],
+        env={
+            key: test.env[key]
+            for key in ("SIDEFOLD_HOME", "SIDEFOLD_DEMO", "PYTHONPATH", "HOME", "PATH")
+        },
+    )
+    async with stdio_client(params) as streams:
+        async with ClientSession(*streams) as client:
+            info = await client.initialize()
+            assert info.serverInfo.name == "sidefold"
+            yield client
+
+
+async def run(test):
+    async def invoke(name, **args):
+        result = await client.call_tool(name, args)
+        assert not result.isError, result.content
+        return json.loads(result.content[0].text)
+
+    async with session(test) as client:
+        tools = (await client.list_tools()).tools
+        assert all(t.annotations.readOnlyHint for t in tools)
+        assert len(tools) == 4
+        draft = (await invoke("groups"))["draft"]
+        assert draft["items"] == [] and draft["root"] == str(test.base / "Dividers")
+        assert (await invoke("shares")) == {"shares": [], "automatic": False}
+        assert len((await invoke("favorites", query="archive"))["items"]) == 2
+        draft.update(items=[dict(key="@new1", name="Studio")], loose="@new1")
+        preview = await invoke("preview_groups", draft=draft)
+        assert preview["added"] == 1 and not Path(draft["root"]).exists()
+        print("MCP read-only tools and preview passed", flush=True)
+    async with session(test, "--write") as client:
+        names = {tool.name for tool in (await client.list_tools()).tools}
+        assert len(names) == 7 and "share_action" not in names
+        error = await client.call_tool(
+            "apply_groups", dict(draft=draft, confirm="expired")
+        )
+        assert error.isError and not Path(draft["root"]).exists()
+        result = await invoke("apply_groups", draft=draft, confirm=preview["token"])
+        assert result["applied"]
+        group = (await invoke("groups"))["groups"][0]
+        assert group["count"] == 8
+        folder = test.base / "音乐 素材"
+        folder.mkdir()
+        await invoke(
+            "favorite_change",
+            action="add",
+            rev=result["rev"],
+            header=group["id"],
+            path=str(folder),
+        )
+        for op in ("add", "groups"):
+            doc = await invoke("favorites")
+            assert doc["undo"]["op"] == op
+            await invoke(
+                "undo",
+                id=doc["undo"]["id"],
+                version=doc["undo"]["version"],
+                rev=doc["rev"],
+            )
+        assert folder.exists() and len((await invoke("favorites"))["items"]) == 8
+        assert (await invoke("groups"))["groups"] == []
+        print("MCP group and favorite commits plus reverse undo passed", flush=True)
+    async with session(test, "--volumes") as client:
+        names = {tool.name for tool in (await client.list_tools()).tools}
+        assert (
+            "share_action" in names and "apply_groups" not in names and len(names) == 5
+        )
+        print("Independent volume permissions passed", flush=True)
+
+
+if __name__ == "__main__":
+    test = Service()
+    try:
+        test.setUp()
+        asyncio.run(run(test))
+    finally:
+        test.doCleanups()

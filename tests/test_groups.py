@@ -1,0 +1,366 @@
+import copy
+import itertools
+import tempfile
+import unittest
+from pathlib import Path
+
+from sidefold.groups import DEFAULT, LOOSE, Groups, stable_subset
+from sidefold.storage import Problem, read
+
+
+class FakeFinder:
+    def __init__(self, count=5):
+        self.num = 0
+        self.rows = [self.make_row(f"/Example/Item {n}") for n in range(count)]
+        self.calls = []
+        self.fail = None
+        self.on_write = None
+
+    def make_row(self, path):
+        self.num += 1
+        return dict(
+            id=f"item-{self.num}", data=path, special="", hidden=False, props=""
+        )
+
+    def __call__(self, op, **q):
+        if op == "list":
+            return copy.deepcopy(self.rows)
+        if op == "make":
+            assert Path(q["path"]).is_dir()
+            return dict(data=q["path"])
+        self.calls.append(op)
+        if self.fail == len(self.calls):
+            raise Problem("injected failure")
+        ids = [r["id"] for r in self.rows]
+        if self.on_write:
+            callback, self.on_write = self.on_write, None
+            callback()
+            ids = [r["id"] for r in self.rows]
+        if op != "update" and ids != q["order"]:
+            raise Problem("order changed")
+        if op == "insert":
+            r = self.make_row(q["data"])
+            self.rows.insert(q["index"], r)
+            return r
+        idx = ids.index(q["id"])
+        r = self.rows[idx]
+        assert r["data"] == q["old"]
+        if op == "update":
+            r["data"] = q["new"]
+        elif op == "remove":
+            self.rows.pop(idx)
+        elif op == "move":
+            assert not r["special"]
+            self.rows.pop(idx)
+            ids.pop(idx)
+            self.rows.insert(ids.index(q["after"]) + 1 if q["after"] else 0, r)
+        else:
+            raise ValueError(op)
+        return dict(ok=True)
+
+
+class Cases(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name).resolve()
+        self.root = self.dir / "Dividers"
+        self.data = self.dir / "state"
+        self.data.mkdir()
+        self.f = FakeFinder()
+        self.groups = Groups(self.data, self.f, lambda x: x, self.root)
+        self.orig = self.f("list")
+
+    def request(self, values, pattern=DEFAULT, **kwargs):
+        return dict(
+            token=self.groups.view(self.f.rows)["token"],
+            items=[dict(key="@" + k, name=v) for k, v in values],
+            root=str(self.root),
+            pattern=pattern,
+            **kwargs,
+        )
+
+    def commit(self, request):
+        before = self.f("list")
+        preview = self.groups.preview(before, request)
+        assert before == self.f("list")
+        return self.groups.apply(before, dict(request, confirm=preview["token"]))
+
+    def undo(self):
+        record = read(self.groups.history)[-1]
+        self.assertTrue(self.groups.undoable(self.f.rows, record))
+        return self.groups.undo(self.f("list"), record["id"])
+
+    def setup_groups(self):
+        self.commit(self.request([("a", "Alpha"), ("b", "Beta")], loose="@a"))
+
+    def check_regular(self):
+        self.assertEqual(
+            sorted(
+                (r for r in self.f.rows if r["id"] in {x["id"] for x in self.orig}),
+                key=lambda r: r["id"],
+            ),
+            self.orig,
+        )
+
+    def test_order_and_undo(self):
+        self.setup_groups()
+        self.assertEqual(
+            [g["count"] for g in self.groups.view(self.f.rows)["items"]], [5, 0]
+        )
+        self.commit(self.request([("b", "Second"), ("a", "First")], "{n} • {name}"))
+        self.assertEqual(
+            [p.name for p in sorted(self.root.iterdir())], ["01 • Second", "02 • First"]
+        )
+        self.check_regular()
+        self.commit(self.request([("b", "Second")], routes={"@a": "@b"}))
+        self.assertEqual(self.groups.view(self.f.rows)["items"][0]["count"], 5)
+        self.commit(self.request([], routes={"@b": LOOSE}))
+        self.assertEqual(self.f.rows, self.orig)
+        for _ in range(4):
+            self.undo()
+        self.assertEqual(self.f.rows, self.orig)
+        self.assertFalse(any(self.root.iterdir()))
+
+    def test_adoption_is_not_implicit(self):
+        self.root.mkdir()
+        (self.root / "━━ Alpha ━━").mkdir()
+        with self.assertRaises(Problem):
+            self.setup_groups()
+        self.assertFalse(self.f.calls)
+
+    def test_link_and_unlink_without_touching_finder_or_folders(self):
+        self.root.mkdir()
+        for name in ("01 A", "02 B", "Extra"):
+            (self.root / name).mkdir()
+        for j, name in [(0, "01 A"), (3, "02 B")]:
+            self.f.rows.insert(j, self.f.make_row(str(self.root / name)))
+        original = self.f("list")
+        files = {f: f.stat().st_ino for f in self.root.iterdir()}
+        req = self.request([], "{n} {name}")
+        report = self.groups.discover(self.f.rows, req)[2]
+        self.assertEqual([x["count"] for x in report["items"]], [2, 3])
+        self.assertFalse(self.groups.cfg.exists())
+        with self.assertRaises(Problem):
+            self.groups.adopt(self.f.rows, req)
+        self.groups.adopt(self.f.rows, dict(req, confirm=report["token"]))
+        self.assertTrue(self.groups.load()["ready"])
+        self.assertEqual(self.groups.view(self.f.rows)["issues"], [])
+        with self.assertRaises(Problem):
+            self.groups.discover(self.f.rows, req)
+        self.undo()
+        self.assertFalse(self.groups.load()["ready"])
+        self.assertFalse(self.f.calls)
+        self.assertEqual(original, self.f.rows)
+        self.assertEqual(files, {f: f.stat().st_ino for f in self.root.iterdir()})
+
+    def test_adoption_rechecks_content_and_identity(self):
+        self.root.mkdir()
+        path = self.root / "━━ Empty ━━"
+        path.mkdir()
+        self.f.rows.append(self.f.make_row(str(path)))
+        req = self.request([])
+        report = self.groups.discover(self.f.rows, req)[2]
+        (path / "note.txt").write_text("note")
+        with self.assertRaises(Problem):
+            self.groups.adopt(self.f.rows, dict(req, confirm=report["token"]))
+        path.rename(self.root / "kept")
+        path.mkdir()
+        with self.assertRaises(Problem):
+            self.groups.adopt(self.f.rows, dict(req, confirm=report["token"]))
+        self.assertFalse(self.groups.cfg.exists())
+        self.assertFalse(self.f.calls)
+
+    def test_undo_refuses_redirected_header(self):
+        self.setup_groups()
+        self.f.rows[0]["data"] = "/Example/Replaced"
+        record = read(self.groups.history)[-1]
+        self.assertFalse(self.groups.undoable(self.f.rows, record))
+        with self.assertRaises(Problem):
+            self.groups.undo(self.f.rows, record["id"])
+        self.assertEqual(self.f.rows[0]["data"], "/Example/Replaced")
+
+    def test_repair_uses_updated_membership(self):
+        self.setup_groups()
+        row = self.f.make_row("/Example/Added")
+        self.f.rows.insert(1, row)
+        self.groups.remember_order(self.f.rows)
+        self.f.rows.pop(0)
+        self.groups.repair(self.f("list"), self.groups.view(self.f.rows)["token"])
+        self.assertEqual(self.f.rows[1], row)
+        self.assertEqual(self.groups.view(self.f.rows)["items"][0]["count"], 6)
+        self.assertFalse(self.groups.inspect(self.f.rows))
+
+    def test_content_is_preserved(self):
+        self.setup_groups()
+        old = self.root / "━━ Alpha ━━"
+        (old / "notes").write_text("safe")
+        q = self.request([("a", "Rename")])
+        self.assertIn(old.name, self.groups.preview(self.f.rows, q)["keep"])
+        self.assertTrue(self.commit(q))
+        self.assertEqual((old / "notes").read_text(), "safe")
+        with self.assertRaises(Problem):
+            self.undo()
+
+    def test_move_parent(self):
+        self.setup_groups()
+        prior = self.root
+        self.root = self.dir / "Other"
+        self.commit(self.request([("a", "Alpha"), ("b", "Beta")]))
+        self.assertFalse(list(prior.iterdir()))
+        self.assertEqual(len(list(self.root.iterdir())), 2)
+        self.undo()
+        self.assertEqual(len(list(prior.iterdir())), 2)
+
+    def test_case_only_rename_undo_and_rollback(self):
+        self.setup_groups()
+        old = self.root / "━━ Alpha ━━"
+        new = self.root / "━━ ALPHA ━━"
+        request = self.request([("a", "ALPHA"), ("b", "Beta")])
+        self.f.fail = len(self.f.calls) + 1
+        with self.assertRaises(Problem):
+            self.commit(request)
+        self.assertIn(old.name, [p.name for p in self.root.iterdir()])
+        self.assertFalse(self.groups.journal.exists())
+        self.f.fail = None
+        self.commit(request)
+        self.assertIn(new.name, [p.name for p in self.root.iterdir()])
+        self.assertTrue(new.is_dir())
+        self.undo()
+        self.assertIn(old.name, [p.name for p in self.root.iterdir()])
+        self.assertFalse(self.groups.inspect(self.f.rows))
+
+    def test_detect_replaced_folder(self):
+        self.setup_groups()
+        folder = self.root / "━━ Beta ━━"
+        folder.rename(self.dir / "detached")
+        folder.mkdir()
+        self.assertEqual(self.groups.view(self.f.rows)["issues"][0]["kind"], "conflict")
+        with self.assertRaises(Problem):
+            self.commit(self.request([("a", "Alpha")]))
+        self.assertTrue(folder.is_dir())
+
+    def test_repair_after_deleting_folder_and_header(self):
+        self.setup_groups()
+        self.f.rows.pop(0)
+        (self.root / "━━ Beta ━━").rmdir()
+        view = self.groups.view(self.f.rows)
+        self.assertEqual(len(view["issues"]), 2)
+        self.groups.repair(self.f("list"), view["token"])
+        self.assertFalse(self.groups.view(self.f.rows)["issues"])
+        self.check_regular()
+
+    def test_unsafe_inputs(self):
+        for value in (
+            "..",
+            "/tmp",
+            "test/one",
+            "a:b",
+            "未分组",
+            "ab\ncd",
+            "",
+            "a" * 65,
+            ".hidden",
+            "a\\x",
+            "a\u202e",
+        ):
+            with self.assertRaises(Problem):
+                self.commit(self.request([("a", value)]))
+        for pattern in ("{name}{name}", "{name}/b", "../{name}", "{n}", "{name} {a}"):
+            with self.assertRaises(Problem):
+                self.commit(self.request([("a", "A")], pattern))
+        with self.assertRaises(Problem):
+            self.commit(self.request([("a", "Cafe\u0301"), ("b", "Café")]))
+        with self.assertRaises(Problem):
+            self.commit(self.request([("a", "A"), ("b", "a")]))
+        self.root.symlink_to(self.dir)
+        with self.assertRaises(Problem):
+            self.setup_groups()
+        self.assertFalse(self.f.calls)
+
+    def test_empty_finder(self):
+        self.f.rows = []
+        self.setup_groups()
+        self.assertEqual(len(self.f.rows), 2)
+        self.undo()
+        self.assertFalse(self.f.rows)
+
+    def test_stale_or_incomplete_request(self):
+        self.setup_groups()
+        with self.assertRaises(Problem):
+            self.commit(self.request([("b", "Beta")]))
+        q = self.request([("a", "Gamma")])
+        p = self.groups.preview(self.f.rows, q)
+        with self.assertRaises(Problem):
+            self.groups.apply(self.f("list"), q)
+        self.f.rows[2]["data"] = "/Elsewhere"
+        with self.assertRaises(Problem):
+            self.groups.apply(self.f("list"), dict(q, confirm=p["token"]))
+
+    def test_fault_during_new_layout(self):
+        self.f.fail = 2
+        with self.assertRaises(Problem):
+            self.setup_groups()
+        self.assertEqual(self.f.rows, self.orig)
+        self.assertFalse(self.groups.journal.exists())
+        self.assertFalse(self.root.exists())
+
+    def test_rollback_after_remove(self):
+        self.setup_groups()
+        old = self.f("list")
+        self.f.fail = len(self.f.calls) + 3
+        with self.assertRaises(Problem):
+            self.commit(self.request([("c", "Third")], routes={"@a": "@c", "@b": "@c"}))
+        self.assertEqual([r["data"] for r in self.f.rows], [r["data"] for r in old])
+        self.assertFalse(self.groups.journal.exists())
+        self.undo()
+        self.assertEqual(self.f.rows, self.orig)
+
+    def test_rollback_keeps_concurrent_edit(self):
+        self.f.on_write = lambda: self.f.rows.append(self.f.make_row("/Other"))
+        with self.assertRaises(Problem):
+            self.setup_groups()
+        self.assertEqual(self.f.rows[-1]["data"], "/Other")
+        self.assertTrue(self.groups.journal.exists())
+        self.f.rows.pop()
+        self.groups.recover()
+        self.assertEqual(self.f.rows, self.orig)
+
+    def test_external_reorder_is_reflected(self):
+        self.setup_groups()
+        self.f.rows.insert(3, self.f.rows.pop())
+        self.assertEqual(
+            [i["count"] for i in self.groups.view(self.f.rows)["items"]], [2, 3]
+        )
+        self.commit(self.request([("b", "Beta"), ("a", "Alpha")]))
+        self.assertEqual(
+            [i["count"] for i in self.groups.view(self.f.rows)["items"]], [3, 2]
+        )
+        self.check_regular()
+
+    def test_unchanged_preview_does_not_touch_files(self):
+        q = self.request([("a", "Test")])
+        self.groups.preview(self.f.rows, q)
+        self.assertFalse(self.root.exists())
+        self.assertFalse(list(self.data.iterdir()))
+
+    def test_subsequence(self):
+        order = list(range(7))
+        for target in itertools.permutations(order):
+            keep = stable_subset(order, target, set())
+            current = list(order)
+            for i, k in enumerate(target):
+                if k in keep:
+                    continue
+                current.remove(k)
+                current.insert(current.index(target[i - 1]) + 1 if i else 0, k)
+            self.assertEqual(current, list(target))
+
+    def test_multiple_changes_with_system_anchors(self):
+        self.f.rows[0]["special"] = "system"
+        self.setup_groups()
+        self.f.rows.insert(3, self.f.rows.pop())
+        self.commit(self.request([("b", "Beta"), ("a", "Alpha")]))
+        self.assertEqual(self.f.rows[-2]["special"], "system")
+        self.undo()
+        self.assertEqual(self.f.rows[1]["special"], "system")

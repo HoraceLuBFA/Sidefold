@@ -1,0 +1,51 @@
+name: Verify macOS
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Verify the matching GitHub Release zip as well
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    env:
+      PYTHON: /usr/bin/python3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the source and native helpers
+        run: |
+          sw_vers
+          uname -m
+          "$PYTHON" --version
+          ./scripts/check.sh
+      - name: Check the published universal bundle
+        if: inputs.package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(./scripts/sidefold --version)
+          folder="$RUNNER_TEMP/Sidefold Release"
+          gh release download "v$version" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'Sidefold-*-universal.zip' --pattern SHA256SUMS.txt --dir "$folder"
+          ./scripts/verify-download.sh "$folder"
+          echo "SIDEFOLD_BIN_DIR=$(cat build/verified-app.txt)/Contents/Resources/bin" >> "$GITHUB_ENV"
+      - name: Round-trip temporary bookmarks on the disposable Mac
+        if: runner.environment == 'github-hosted'
+        run: |
+          export SIDEFOLD_NATIVE_TEST=1 PYTHONPATH="$PWD/src"
+          scratch="$(mktemp -d "$RUNNER_TEMP/Sidefold.XXXXXXXX")"
+          export SIDEFOLD_HOME="$(cd "$scratch" && pwd -P)/Roundtrip"
+          "$PYTHON" tests/native_roundtrip.py exercise
+          "$PYTHON" tests/native_roundtrip.py finish

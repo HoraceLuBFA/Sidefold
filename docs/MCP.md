@@ -1,0 +1,46 @@
+# 接入 MCP
+
+[返回首页](../README.md) · [MCP 工具规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+
+先打开 Sidefold，再点菜单栏图标，选择“复制只读 MCP 配置”。把复制的 `sidefold` 条目合并进客户端已有的 `mcpServers`。支持标准输入输出（stdio）的客户端可以直接启动该进程。应用放在系统“应用程序”目录时，对应配置如下。
+
+```json
+{
+  "mcpServers": {
+    "sidefold": {
+      "command": "/Applications/Sidefold.app/Contents/MacOS/Sidefold",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+使用源码时，`command` 填写本机 `scripts/sidefold` 的完整绝对路径，参数保持一致。先用 `./Start.command` 启动服务。MCP 进程复用本机服务的访问凭证，无需把访问密钥写进客户端。面板里的目录、主机别名和路径会返回给发起调用的客户端，请按客户端的数据处理方式选择授权范围。
+
+## 按需开放工具
+
+| 参数 | 工具 | 行为 |
+| --- | --- | --- |
+| `mcp` | `groups` | 获取分组、归属数量、分隔符目录、诊断及可直接修改的 `draft`。 |
+| `mcp` | `favorites` | 查询普通收藏、路径、版本和上次可撤销操作。可传 `query`，空格分隔多个关键词。 |
+| `mcp` | `shares` | 查看已登记的共享和状态。读取动作只查询本机。 |
+| `mcp` | `preview_groups` | 校验分组草稿，返回目录计划与预览令牌。 |
+| 增加 `--write` | `apply_groups`、`favorite_change`、`undo` | 提交分组、增删或移动收藏、修改路径与显示保护、撤销。 |
+| 增加 `--volumes` | `share_action` | 对当前清单中的共享挂载或正常卸载。 |
+
+默认只读。要授权收藏写入，把 `args` 改成 `["mcp", "--write"]`。只需要管理卷时可以选 `["mcp", "--volumes"]`。两种权限可以组合。请让客户端在每次写入或卸载前展示实际目标并请求确认。预览令牌用于绑定本次计划与当前状态，人工批准由客户端负责。
+
+## 分组调用示例
+
+1. 调用 `groups({})`，保留结果中的整个 `draft`。其中 `root` 和 `token` 来自当前机器。
+2. 修改 `draft.pattern`，例如设成 `"{n} · {name}"`。重排 `draft.items` 时一起保留每组的 `key`。给新组分配唯一键，例如 `{"key":"@new1","name":"Studio"}`。删除有成员的组时，在 `draft.routes` 里为每个被删除的键指定目标键，移到未分组用 `@loose`。可用 `draft.loose` 安排原有未分组收藏。
+3. 调用 `preview_groups({draft})`。向用户展示组内数量、`create`、`retire`、`keep` 和 `respell`。用户确认后，向 `apply_groups` 传入原样的 `draft` 和 `confirm`，后者使用本次**预览结果**的 `token`。遇到变化时重新读取和预览。
+4. 调用 `favorites({})` 检查结果。撤销时向 `undo` 提交顶层 `rev` 和返回的 `undo.id`、`undo.version`。
+
+`favorite_change` 需要最新的 `rev`。除新增外还需普通收藏的 `id` 和 `version`。新增与移动的 `header` 使用分组的访达 `id` 或 `@loose`。新增和改路径用 `path`，移动可以用 `before` 指定组内目标收藏的 `id`。保护开关使用布尔值 `enabled`。
+
+`share_action` 只接受 `shares` 返回的 `key`、`stamp` 及 `action`（`mount` 或 `unmount`）。卸载需要额外提交 `confirm: true`。同一卷上的所有使用者都会受影响。卸载成功后默认暂停该共享的自动连接。
+
+## 验证
+
+在可信的只读客户端中，可以要求“列出分组及各组收藏数量，再预览编号样式，保持当前布局”。开发者可以用 [SDK 互操作测试](Development.md) 验证权限分离、预览、写入和撤销。

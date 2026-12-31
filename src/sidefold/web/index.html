@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Sidefold · 访达收藏管理</title>
+    <link rel="stylesheet" href="/ui.css" />
+    <link rel="icon" href="/icon.svg" />
+    <script src="/main.js" defer></script>
+    <script src="/groups.js" defer></script>
+  </head>
+  <body>
+    <div id="app">
+      <aside>
+        <div class="brand"><span id="logo"></span>Sidefold</div>
+        <div class="segment">
+          <button id="byGroup">边栏分组</button
+          ><button id="byDevice">设备来源</button>
+        </div>
+        <nav id="groups" aria-label="分组导航"></nav>
+        <footer>
+          <button id="groupBtn" class="navAction" disabled>分组管理</button>
+          <button id="prefsBtn" class="navAction" disabled>设备与显示</button>
+          <div class="row" id="service"></div>
+        </footer>
+      </aside>
+      <main>
+        <div class="between top">
+          <h1><span id="heading">全部收藏</span><small id="num"></small></h1>
+          <div class="row">
+            <div class="sync dot" id="live">正在连接</div>
+            <button
+              id="refresh"
+              class="bare"
+              title="立即刷新"
+              aria-label="立即刷新"
+            ></button>
+            <button
+              id="mountOpen"
+              class="mountOpen"
+              aria-label="网络挂载"
+              disabled
+            >
+              挂载
+            </button>
+            <button
+              id="undo"
+              title="撤销上次修改"
+              aria-label="撤销上次修改"
+              disabled
+            >
+              撤销
+            </button>
+            <button class="primary" id="add" disabled>新增收藏</button>
+          </div>
+        </div>
+        <div class="tools">
+          <div class="search" id="search">
+            <input
+              type="search"
+              id="q"
+              placeholder="搜索名称、设备、分组或路径，空格组合多个词"
+              aria-label="搜索收藏"
+              autocomplete="off"
+              spellcheck="false"
+            /><kbd>⌘ K</kbd>
+          </div>
+          <select id="mobile" aria-label="切换分组或来源"></select>
+          <select id="filter" aria-label="筛选收藏">
+            <option>全部状态</option>
+            <option>本机</option>
+            <option>已挂载</option>
+            <option>系统</option>
+            <option>离线</option>
+            <option>待核对</option>
+            <option>同名</option>
+            <option>已隐藏</option>
+            <option>自动保护</option>
+            <option>未保护的外部收藏</option>
+          </select>
+          <button id="density" aria-label="切换紧凑视图"></button
+          ><button id="foldAll" aria-label="折叠或展开所有分组"></button>
+        </div>
+        <div class="mobileBtns">
+          <button id="groupsCompact" disabled>分组管理</button
+          ><button id="prefsCompact" disabled>设备与显示</button>
+        </div>
+        <div id="groupBanner" hidden></div>
+        <div class="stats" id="stats"></div>
+        <div id="warn" role="alert" hidden></div>
+        <section id="list" aria-label="访达收藏列表">
+          <div class="grid head">
+            <span>名称与路径</span><span id="sourceHead">设备来源</span
+            ><span>位置状态</span><span>保护</span><span>操作</span>
+          </div>
+          <div id="rows"><p class="empty">正在读取收藏…</p></div>
+        </section>
+        <footer class="between">
+          <span id="summary"></span
+          ><span id="tip">拖动左侧手柄可排序或移入其他分组</span>
+        </footer>
+      </main>
+    </div>
+    <dialog id="mountPanel" aria-labelledby="mountTitle">
+      <div class="mountTop">
+        <div class="between">
+          <h2 id="mountTitle">网络挂载</h2>
+          <button id="mountClose">完成</button>
+        </div>
+        <p id="mountSummary" role="status"></p>
+        <div class="between">
+          <label
+            ><input
+              type="checkbox"
+              id="mountAuto"
+            />打开页面时自动尝试挂载</label
+          ><button class="primary" id="mountBatch">挂载勾选项</button>
+        </div>
+      </div>
+      <div id="volRows"></div>
+      <div class="mountFoot">
+        仅尝试勾选的离线共享，每个最多等待 8 秒。自动尝试间隔至少 5
+        分钟。需要登录时，请先在访达中连接。
+      </div>
+    </dialog>
+    <dialog id="ejectPanel" aria-labelledby="ejectTitle">
+      <h2 id="ejectTitle">卸载共享卷？</h2>
+      <p id="ejectNote"></p>
+      <div id="ejectList"></div>
+      <label
+        ><input
+          type="checkbox"
+          id="ejectSkip"
+          checked
+        />暂停此共享的自动挂载</label
+      >
+      <p id="ejectError" role="alert"></p>
+      <div class="row footActions">
+        <button id="ejectCancel">取消</button
+        ><button id="ejectConfirm" class="primary">确认卸载</button>
+      </div>
+    </dialog>
+    <dialog id="edit" aria-labelledby="title">
+      <h2 id="title"></h2>
+      <p id="what"></p>
+      <div id="source">
+        <label id="sourceTitle">当前路径</label>
+        <div class="path" id="old"></div>
+      </div>
+      <div id="destination" hidden>
+        <label for="destinationGroup" id="destinationLabel">目标分组</label
+        ><select id="destinationGroup"></select>
+        <div id="position" hidden>
+          <label for="before">组内位置</label
+          ><select id="before"></select>
+        </div>
+      </div>
+      <div id="entry">
+        <div class="between">
+          <label for="path" id="next">文件夹路径</label
+          ><button id="pick">选择文件夹</button>
+        </div>
+        <textarea
+          rows="3"
+          id="path"
+          spellcheck="false"
+          placeholder="选择文件夹，或粘贴以 / 或 ~/ 开头的路径"
+        ></textarea>
+      </div>
+      <p id="hint"></p>
+      <p id="msg" role="alert"></p>
+      <div class="row footActions">
+        <button id="cancel">取消</button
+        ><button class="primary" id="save">保存到访达</button>
+      </div>
+    </dialog>
+    <dialog id="studio" aria-labelledby="studioTitle">
+      <header class="between studioHead">
+        <div>
+          <h2 id="studioTitle">分组管理</h2>
+          <p id="studioIntro"></p>
+        </div>
+        <button
+          type="button"
+          id="closeStudio"
+          class="bare"
+          aria-label="关闭分组管理"
+        >
+          关闭
+        </button>
+      </header>
+      <div class="studioBody" id="studioBody">
+        <div id="diagnostics" hidden></div>
+        <div id="workspace">
+          <section class="studioLeft">
+            <div class="between">
+              <h3>分组与顺序 <small id="groupCount"></small></h3>
+              <button id="addGroup">新增分组</button>
+            </div>
+            <p class="sub">拖动手柄或用箭头排序。组内收藏会一起移动。</p>
+            <div id="groupRows"></div>
+            <button id="clearTitles" type="button" class="bare" hidden>
+              移除全部标题
+            </button>
+            <div id="destinations"></div>
+          </section>
+          <section class="studioRight">
+            <h3>分隔符目录</h3>
+            <p class="sub">
+              每个标题对应一个空文件夹。更换目录时会同步更新访达。
+            </p>
+            <div class="row field">
+              <input
+                id="folderRoot"
+                aria-label="分隔符目录"
+                spellcheck="false"
+                autocomplete="off"
+              /><button id="groupPick">选择文件夹</button>
+            </div>
+            <h3 class="styleHead">统一样式</h3>
+            <div id="presets" aria-label="分隔符样式"></div>
+            <label for="pattern">自定义样式</label>
+            <input
+              id="pattern"
+              autocomplete="off"
+              maxlength="80"
+              spellcheck="false"
+            />
+            <p class="sub">
+              用 <code>{name}</code> 表示组名，<code>{n}</code> 表示两位序号。
+            </p>
+            <div class="livePreview">
+              <small>访达标题预览</small>
+              <div id="examples"></div>
+            </div>
+            <button id="discover" hidden>识别目录中已有的访达标题</button>
+          </section>
+        </div>
+        <section id="review" hidden>
+          <h3 id="reviewTitle">确认布局</h3>
+          <p id="reviewRoot" class="path"></p>
+          <div id="reviewDiff"></div>
+          <div id="reviewRows"></div>
+        </section>
+      </div>
+      <footer class="studioFoot">
+        <div id="studioMsg" role="alert"></div>
+        <div class="between">
+          <div class="row" id="transfer">
+            <button id="loadTemplate">导入模板</button
+            ><input
+              id="templateFile"
+              type="file"
+              accept=".json,application/json"
+              hidden
+            />
+            <button id="saveTemplate" title="模板仅包含组名、顺序和样式">
+              导出模板
+            </button>
+          </div>
+          <div class="row">
+            <button id="studioBack">取消</button
+            ><button class="primary" id="studioApply">检查更改</button>
+          </div>
+        </div>
+      </footer>
+    </dialog>
+    <dialog id="settings" aria-labelledby="settingsTitle">
+      <div class="between">
+        <h2 id="settingsTitle">设备与显示</h2>
+        <button id="settingsDone">完成</button>
+      </div>
+      <p>
+        点击设备名称修改显示名，留空可恢复默认。网络主机的所有共享使用同一个名称。
+      </p>
+      <div id="aliases"></div>
+      <label class="row"
+        ><input
+          type="checkbox"
+          id="visibility"
+        />自动恢复受保护的离线收藏</label
+      >
+      <p id="visibilityNote"></p>
+      <p id="settingsMsg" role="alert"></p>
+    </dialog>
+    <div id="notice" role="status" hidden></div>
+  </body>
+</html>
