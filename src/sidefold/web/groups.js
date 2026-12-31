@@ -75,12 +75,20 @@ function openStudio() {
     token: g.token,
     items: g.items.map((x) => ({ ...x })),
     original: g,
+    favorites: data.rows.filter((r) => !r.header),
+    starts: new Map(),
     loose,
     routes: {},
   };
   if (first && !draft.items.length) {
     draft.items = [newItem("常用"), newItem("项目"), newItem("网络共享")];
     if (g.loose) draft.loose = draft.items[0].key;
+  }
+  $("titlesOnly").checked = false;
+  let offset = g.loose;
+  for (const item of draft.items) {
+    draft.starts.set(item.key, item.key === draft.loose ? 0 : offset);
+    offset += item.count;
   }
   $("folderRoot").value = g.root;
   $("pattern").value = g.pattern;
@@ -155,13 +163,29 @@ function reorder(from, to) {
   renderDraft();
   $("groupRows").children[to]?.scrollIntoView({ block: "nearest" });
 }
+$("titlesOnly").onchange = () => {
+  message();
+  renderDraft();
+};
 function renderDraft() {
   const parent = $("groupRows"),
-    list = draft.items;
+    list = draft.items,
+    toggle = $("titlesOnly");
+  const removing = draft.original.items.some(
+    (old) => !list.some((g) => g.key === old.key),
+  );
+  toggle.disabled = removing || !list.length || !draft.favorites.length;
+  if (toggle.disabled) toggle.checked = false;
+  $("placementHint").textContent = toggle.checked
+    ? "按顺序选择每组的起始收藏。相同起点会让前一组留空。适合已相邻的离线收藏。"
+    : removing
+      ? "恢复待移除的标题后，可切换为只移动标题。"
+      : "拖动手柄或用箭头排序。组内收藏会一起移动。";
   $("groupCount").textContent = String(list.length);
   parent.replaceChildren();
   $("addGroup").disabled = list.length >= draft.original.limit;
-  $("clearTitles").hidden = !draft.original.items.length || !list.length;
+  $("clearTitles").hidden =
+    toggle.checked || !draft.original.items.length || !list.length;
   for (const [idx, item] of list.entries()) {
     const row = el("div", "groupEdit"),
       grip = el("span", "studioGrip"),
@@ -228,6 +252,7 @@ function renderDraft() {
       renderDraft();
     });
     remove.className = "removeGroup";
+    remove.disabled = toggle.checked && !!item.id;
     row.append(
       grip,
       input,
@@ -236,6 +261,24 @@ function renderDraft() {
       down,
       remove,
     );
+    if (toggle.checked) {
+      const start = el("select");
+      start.setAttribute("aria-label", "第 " + (idx + 1) + " 组起始收藏");
+      for (const [i, r] of draft.favorites.entries()) {
+        const label = r.duplicate ? r.path || r.name : r.name;
+        start.add(
+          new Option(`从 ${i + 1} · ${label}（${r.device}）开始`, r.id),
+        );
+      }
+      start.add(new Option("列表末尾（空组）", "@end"));
+      start.selectedIndex = startOf(item);
+      start.onchange = () => {
+        draft.starts.set(item.key, start.selectedIndex);
+        message();
+        refreshCounts();
+      };
+      row.append(start);
+    }
     parent.append(row);
   }
   if (!list.length)
@@ -245,7 +288,28 @@ function renderDraft() {
   destinations();
   showExamples();
 }
+function startOf(item) {
+  return draft.starts.get(item.key) ?? draft.favorites.length;
+}
 function refreshCounts() {
+  if ($("titlesOnly").checked) {
+    const end = draft.favorites.length;
+    const starts = draft.items.map(startOf);
+    const valid = starts.every((x, i) => !i || x >= starts[i - 1]);
+    $("groupRows")
+      .querySelectorAll("small")
+      .forEach((n, i) => {
+        n.textContent = valid
+          ? (starts[i + 1] ?? end) - starts[i] + " 项"
+          : "—";
+      });
+    $("destinations").textContent = valid
+      ? starts[0]
+        ? "未分组（顶部） · " + starts[0] + " 项"
+        : ""
+      : "请按访达顺序选择起始收藏。";
+    return;
+  }
   const counts = new Map(draft.items.map((x) => [x.key, x.count]));
   const add = (k, n) => {
     if (counts.has(k)) counts.set(k, counts.get(k) + n);
@@ -260,6 +324,7 @@ function refreshCounts() {
 function destinations() {
   const target = $("destinations");
   target.replaceChildren();
+  if ($("titlesOnly").checked) return refreshCounts();
   function optionRow(title, selected, onchange, restore) {
     const row = el("div", "route"),
       label = el("span", "", title),
@@ -332,13 +397,22 @@ function editDraft() {
   renderDraft();
 }
 function bodyDraft() {
+  const placement = $("titlesOnly").checked
+    ? {
+        starts: Object.fromEntries(
+          draft.items.map((x) => [
+            x.key,
+            draft.favorites[startOf(x)]?.id ?? "@end",
+          ]),
+        ),
+      }
+    : { routes: draft.routes, loose: draft.loose };
   return {
     token: draft.token,
     root: $("folderRoot").value.trim(),
     pattern: $("pattern").value,
     items: draft.items.map((x) => ({ name: x.name.trim(), key: x.key })),
-    routes: draft.routes,
-    loose: draft.loose,
+    ...placement,
   };
 }
 function reviewMode(mode, title, root, button) {
@@ -366,7 +440,11 @@ function reviewRepair(pending) {
     draft.original.root,
     pending ? "确认恢复" : "确认修复",
   );
-  detail("仅恢复已登记的空目录和标题，保留普通收藏。检测到同名冲突时会暂停。");
+  detail(
+    pending
+      ? "若普通收藏已在访达重新排序，恢复时将保留新顺序，按原位置放回分隔标题。请核对各组归属。"
+      : "仅恢复已登记的空目录和标题，保留普通收藏。检测到同名冲突时会暂停。",
+  );
 }
 function undoGroups() {
   const u = data.undo;
@@ -436,6 +514,8 @@ async function performLayout() {
     if (studioMode === "draft") {
       const body = bodyDraft(),
         r = await api("groups/preview", body);
+      if (body.starts && !r.starts)
+        throw Error("请更新并重新打开 Sidefold，再按原顺序分组。");
       reviewed = { ...body, confirm: r.token };
       reviewMode(
         "apply",
@@ -443,6 +523,7 @@ async function performLayout() {
         r.root,
         "应用到访达",
       );
+      if (r.starts) detail("只调整分隔标题，所有普通收藏保持原顺序。");
       detail(
         "保留 " +
           r.count +

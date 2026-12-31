@@ -204,6 +204,31 @@ def split_order(order):
     return buckets
 
 
+def place_dividers(state, entries, starts):
+    """Cut the current sequence into runs without reordering any favorites."""
+    keys = [entry["key"] for entry in entries]
+    if not isinstance(starts, dict) or set(starts) != set(keys):
+        raise Problem("请为每个分组选择起始收藏。")
+    if any(g["key"] not in starts for g in state["config"]["groups"]):
+        raise Problem("请先单独处理需要移除的标题，再按原顺序分组。")
+    regular = [uid for uid in state["order"] if uid in state["versions"]]
+    positions = {uid: i for i, uid in enumerate(regular)}
+    positions["@end"] = len(regular)
+    buckets = {}
+    previous, cursor = LOOSE, 0
+    for key in keys:
+        uid = starts[key]
+        if not isinstance(uid, str) or uid not in positions:
+            raise Problem("请从当前普通收藏中选择起始项，或选择列表末尾。")
+        index = positions[uid]
+        if index < cursor:
+            raise Problem("各组起始收藏应按访达中的先后顺序排列。")
+        buckets[previous] = regular[cursor:index]
+        previous, cursor = key, index
+    buckets[previous] = regular[cursor:]
+    return buckets
+
+
 class Groups:
     def __init__(self, data, run, target, default_root=None, *, native=False):
         self.data = data
@@ -487,7 +512,11 @@ class Groups:
         assign = q.get("loose", LOOSE)
         if assign not in after:
             raise Problem("请选择现有收藏的去向。")
-        if assign != LOOSE:
+        if "starts" in q:
+            if routes or assign != LOOSE:
+                raise Problem("按原顺序分组时，请只指定起始收藏。")
+            after = place_dividers(state, entries, q["starts"])
+        elif assign != LOOSE:
             after[assign] = after[LOOSE] + after[assign]
             after[LOOSE] = []
         removed = []
@@ -539,6 +568,10 @@ class Groups:
             count=len(state["versions"]),
             token=fingerprint([state, desired, audit]),
         )
+        if "starts" in q:
+            preview["starts"] = q["starts"]
+            # Bind the explicit placement mode as well as the resulting layout.
+            preview["token"] = fingerprint([preview["token"], q["starts"]])
         return state, desired, preview
 
     def audit(self, state, desired, raw, recovering=False):
@@ -848,9 +881,18 @@ class Groups:
             previous = ""
             for uid in target:
                 if uid not in keep:
+                    moved = order.copy()
+                    moved.remove(uid)
+                    moved.insert(moved.index(previous) + 1 if previous else 0, uid)
+                    # A crash can leave either side of our last move on disk.
+                    # Title-only edits never authorize reordering regular rows.
+                    if uid in regular:
+                        transaction["regularMove"] = [
+                            [k for k in seq if k in regular] for seq in (order, moved)
+                        ]
+                        atomic(self.journal, transaction)
                     self.run("move", order=order, id=uid, old=data[uid], after=previous)
-                    order.remove(uid)
-                    order.insert(order.index(previous) + 1 if previous else 0, uid)
+                    order = moved
                 previous = uid
         final = self.run("list")
         if [r["id"] for r in final] != target or any(
@@ -980,7 +1022,7 @@ class Groups:
             self._finish(tx, actual, stack)
         except Exception as exc:
             try:
-                self.recover()
+                self.recover(automatic=True)
             except Exception as failure:
                 raise Problem(
                     "边栏同时发生了其他变化，已暂停写入并保留恢复记录。请先查看分组管理。"
@@ -1001,7 +1043,7 @@ class Groups:
                 warnings.append("分组已提交，请在分组管理中复核标题和目录。")
         return warnings
 
-    def recover(self):
+    def recover(self, *, automatic=False):
         tx = read(self.journal)
         if not tx:
             raise Problem("当前没有待恢复的分组记录。")
@@ -1009,6 +1051,24 @@ class Groups:
         if tx.get("metadataOnly"):
             self._finish(tx, previous, tx["stack"])
             return []
+        raw = self.run("list")
+        versions = previous["versions"]
+        original = [k for k in previous["order"] if k in versions]
+        current = [r["id"] for r in raw if r["id"] in versions]
+        if len(current) != len(versions) or len(set(current)) != len(versions):
+            raise Problem("普通收藏清单已变化，请核对后恢复。")
+        external = current != original and current not in tx.get("regularMove", [])
+        if external:
+            if automatic:
+                raise Problem("普通收藏顺序已在外部更改。")
+            # On explicit recovery only, put dividers back in their prior slots
+            # around the user's new ordering. Never move an ordinary bookmark.
+            sequence = iter(current)
+            previous["order"] = [
+                next(sequence) if k in versions else k for k in previous["order"]
+            ]
+            if not tx.get("repairKeys"):
+                self.anchors(previous["config"], previous["order"])
         for source, target, token in reversed(tx.get("respell", [])):
             if any(
                 norm(p.name) == Path(target).name for p in Path(target).parent.iterdir()
@@ -1016,7 +1076,6 @@ class Groups:
                 respell(Path(target), Path(source), token)
         # Keep the original journal immutable while reconstructing missing IDs.
         old_ids = {g["key"]: g["id"] for g in previous["config"]["groups"]}
-        raw = self.run("list")
         if tx.get("repairKeys"):
             # Missing folders can be recreated by a second explicit repair. A failed
             # repair may have started with an already missing favorite.
@@ -1036,7 +1095,8 @@ class Groups:
         for group in previous["config"]["groups"]:
             remap_history(stack, old_ids[group["key"]], group["id"])
         self._finish(tx, tx["old"], stack)
-        return [
+        warnings = ["已保留访达中更改后的普通收藏顺序。"] if external else []
+        return warnings + [
             f"保留“{Path(path).name}”。"
             for path, identity in reversed(tx["created"])
             if not harmless_cleanup(Path(path), identity)

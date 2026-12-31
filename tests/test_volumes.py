@@ -48,6 +48,21 @@ class Volumes(unittest.TestCase):
             dict(key=item["key"], stamp=item["stamp"], action=action, **kwargs)
         )
 
+    def test_refused_move_only_suggests_dividers_for_unchanged_list(self):
+        row = dict(self.row, header=False, group="Studio")
+        header = dict(header=True, id="dest")
+        doc = {"rows": [row, header]}
+        req = dict(id=row["id"], version=row["version"], header="dest")
+        raw = [dict(id=row["id"], data="original"), dict(id="dest", data="title")]
+        for current in (raw, [dict(raw[0], data="changed"), raw[1]]):
+            with (
+                patch.object(editor, "run", side_effect=[Problem("拒绝移动"), current]),
+                self.assertRaises(Problem) as failure,
+            ):
+                editor.change_setting(req, "move", raw, doc, [], False)
+            self.assertIn("拒绝移动", str(failure.exception))
+            self.assertEqual("只移动标题" in str(failure.exception), current == raw)
+
     def test_volume_identity(self):
         source = ("smbfs", self.url)
         for table, state in [

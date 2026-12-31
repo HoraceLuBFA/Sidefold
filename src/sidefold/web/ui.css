@@ -1415,7 +1415,26 @@ aside footer .navAction svg {
 #studio h3.styleHead {
   margin-top: 20px;
 }
-#studio input:not([type="file"]),
+#placement {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+#placement input {
+  margin: 0;
+  accent-color: var(--blue);
+}
+#groupRows select {
+  grid-column: 2 / -1;
+  min-width: 0;
+  width: 100%;
+  height: 32px;
+  font-size: 13px;
+}
+#studio input:not([type="file"], [type="checkbox"]),
 #settings .field input {
   width: 100%;
   min-width: 0;

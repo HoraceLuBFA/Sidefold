@@ -35,9 +35,20 @@
 1. 调用 `groups({})`，保留结果中的整个 `draft`。其中 `root` 和 `token` 来自当前机器。
 2. 修改 `draft.pattern`，例如设成 `"{n} · {name}"`。重排 `draft.items` 时一起保留每组的 `key`。给新组分配唯一键，例如 `{"key":"@new1","name":"Studio"}`。删除有成员的组时，在 `draft.routes` 里为每个被删除的键指定目标键，移到未分组用 `@loose`。可用 `draft.loose` 安排原有未分组收藏。
 3. 调用 `preview_groups({draft})`。向用户展示组内数量、`create`、`retire`、`keep` 和 `respell`。用户确认后，向 `apply_groups` 传入原样的 `draft` 和 `confirm`，后者使用本次**预览结果**的 `token`。遇到变化时重新读取和预览。
-4. 调用 `favorites({})` 检查结果。撤销时向 `undo` 提交顶层 `rev` 和返回的 `undo.id`、`undo.version`。
+4. 调用 `favorites({})` 检查结果。撤销时向 `undo` 提交顶层 `rev` 和返回的 `undo.id`、`undo.version`。撤销后即使组名和顺序恢复原样，目录状态也可能已经变化。再次提交前请重新读取草稿并预览。
 
 `favorite_change` 需要最新的 `rev`。除新增外还需普通收藏的 `id` 和 `version`。新增与移动的 `header` 使用分组的访达 `id` 或 `@loose`。新增和改路径用 `path`，移动可以用 `before` 指定组内目标收藏的 `id`。保护开关使用布尔值 `enabled`。
+
+### 按当前顺序只移动标题
+
+对于已连续排列的本机目录和离线共享，可给 `draft` 增加 `starts`，让所有普通收藏保持原顺序。以首次设置为例，先读取 `groups({})` 的草稿和未筛选的 `favorites({})` 清单。假设第 4 项起属于网络共享，可按以下方式填写草稿。
+
+```js
+draft.items = [{ key: "@local", name: "本机" }, { key: "@nas", name: "共享" }]
+draft.starts = { "@local": items[0].id, "@nas": items[3].id }
+```
+
+每个分组键都要对应一个普通收藏 ID 或 `@end`（列表末尾）。按 `draft.items` 的顺序指定起点，允许重复，前一组会留空。第一组之前的收藏保持未分组。保留已有分组键，省略 `loose` 和 `routes`。用 `preview_groups` 核对返回的 `starts`、组内数量和目录计划，确认后按上面的流程提交。一次 `undo` 可撤销整次分组。此流程只需要收藏写入权限。
 
 `share_action` 只接受 `shares` 返回的 `key`、`stamp` 及 `action`（`mount` 或 `unmount`）。卸载需要额外提交 `confirm: true`。同一卷上的所有使用者都会受影响。卸载成功后默认暂停该共享的自动连接。
 
