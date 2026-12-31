@@ -8,6 +8,7 @@ python_bin="${PYTHON:-$python_bin}"
 "$python_bin" -m unittest discover -s tests -v
 if command -v node >/dev/null 2>&1; then
   for js in src/sidefold/web/*.js; do node --check "$js"; done
+  node tests/group_editor.js
 fi
 if [ "$(uname -s)" = Darwin ]; then
   ./scripts/build-native.sh

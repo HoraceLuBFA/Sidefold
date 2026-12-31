@@ -135,6 +135,16 @@ def exercise():
     d = app.dispatch("/add", dict(path=str(folder), header=group, rev=d["rev"]))
     assert check()["groups"]["items"][0]["count"] == 1
     assert app.ROOT.parent in folder.parents
+    entry = next(r for r in d["rows"] if r["path"] == str(folder))
+    before = signature(app.run("list"))
+    q = draft(initial)
+    q["starts"] = {"@A": entry["id"], "@B": entry["id"]}
+    placed = change(q)
+    assert [g["count"] for g in placed["groups"]["items"]] == [0, 1]
+    assert placed["rows"][-1]["id"] == entry["id"]
+    undo()
+    assert signature(app.run("list")) == before
+    print("PASS divider placement and one-step undo", flush=True)
     d = change(
         draft([("B", "Sidefold Bravo"), ("A", "Sidefold Alpha")], "B", "{n}  {name}")
     )

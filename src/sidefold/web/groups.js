@@ -76,6 +76,7 @@ function openStudio() {
     items: g.items.map((x) => ({ ...x })),
     original: g,
     favorites: data.rows.filter((r) => !r.header),
+    starts: new Map(),
     loose,
     routes: {},
   };
@@ -86,7 +87,7 @@ function openStudio() {
   $("titlesOnly").checked = false;
   let offset = g.loose;
   for (const item of draft.items) {
-    item.start = item.key === draft.loose ? 0 : offset;
+    draft.starts.set(item.key, item.key === draft.loose ? 0 : offset);
     offset += item.count;
   }
   $("folderRoot").value = g.root;
@@ -265,13 +266,14 @@ function renderDraft() {
       start.setAttribute("aria-label", "第 " + (idx + 1) + " 组起始收藏");
       for (const [i, r] of draft.favorites.entries()) {
         const label = r.duplicate ? r.path || r.name : r.name;
-        start.add(new Option(`从 ${i + 1} · ${label}（${r.device}）开始`, r.id));
+        start.add(
+          new Option(`从 ${i + 1} · ${label}（${r.device}）开始`, r.id),
+        );
       }
       start.add(new Option("列表末尾（空组）", "@end"));
-      item.start ??= draft.favorites.length;
-      start.selectedIndex = item.start;
+      start.selectedIndex = startOf(item);
       start.onchange = () => {
-        item.start = start.selectedIndex;
+        draft.starts.set(item.key, start.selectedIndex);
         message();
         refreshCounts();
       };
@@ -286,16 +288,25 @@ function renderDraft() {
   destinations();
   showExamples();
 }
+function startOf(item) {
+  return draft.starts.get(item.key) ?? draft.favorites.length;
+}
 function refreshCounts() {
   if ($("titlesOnly").checked) {
     const end = draft.favorites.length;
-    const starts = draft.items.map((x) => x.start);
+    const starts = draft.items.map(startOf);
     const valid = starts.every((x, i) => !i || x >= starts[i - 1]);
-    $("groupRows").querySelectorAll("small").forEach((n, i) => {
-      n.textContent = valid ? (starts[i + 1] ?? end) - starts[i] + " 项" : "—";
-    });
+    $("groupRows")
+      .querySelectorAll("small")
+      .forEach((n, i) => {
+        n.textContent = valid
+          ? (starts[i + 1] ?? end) - starts[i] + " 项"
+          : "—";
+      });
     $("destinations").textContent = valid
-      ? starts[0] ? "未分组（顶部） · " + starts[0] + " 项" : ""
+      ? starts[0]
+        ? "未分组（顶部） · " + starts[0] + " 项"
+        : ""
       : "请按访达顺序选择起始收藏。";
     return;
   }
@@ -389,7 +400,10 @@ function bodyDraft() {
   const placement = $("titlesOnly").checked
     ? {
         starts: Object.fromEntries(
-          draft.items.map((x) => [x.key, draft.favorites[x.start]?.id ?? "@end"]),
+          draft.items.map((x) => [
+            x.key,
+            draft.favorites[startOf(x)]?.id ?? "@end",
+          ]),
         ),
       }
     : { routes: draft.routes, loose: draft.loose };
@@ -426,7 +440,11 @@ function reviewRepair(pending) {
     draft.original.root,
     pending ? "确认恢复" : "确认修复",
   );
-  detail("仅恢复已登记的空目录和标题，保留普通收藏。检测到同名冲突时会暂停。");
+  detail(
+    pending
+      ? "若普通收藏已在访达重新排序，恢复时将保留新顺序，按原位置放回分隔标题。请核对各组归属。"
+      : "仅恢复已登记的空目录和标题，保留普通收藏。检测到同名冲突时会暂停。",
+  );
 }
 function undoGroups() {
   const u = data.undo;
