@@ -31,6 +31,8 @@ cd Sidefold
 
 ## 测试
 
+整组移动分两次选择稳定子序列。先固定系统入口，再依次最大化保留的高风险收藏数和普通收藏总数，最后安排标题。原生助手退出码 2 表示移动调用返回错误，回读一致后才允许固定该项并重新规划。退出码 3 表示写入前快照冲突。恢复日志在调用前记录可能的前后顺序，明确拒绝时在回读前撤回这次写入假设。隔离的原生测试同时覆盖过期顺序拒绝、注入单项拒绝后的真实换位和撤销。
+
 ```bash
 ./scripts/check.sh
 ```
@@ -61,7 +63,7 @@ unset SIDEFOLD_HOME SIDEFOLD_NATIVE_TEST PYTHONPATH
 
 ## 构建通用应用
 
-使用来自 [Python.org](https://www.python.org/downloads/macos/) 的 **universal2** Python，以及支持 arm64 和 x86_64 的工具链。1.1.0 使用 Python 3.14.11 和 PyInstaller 6.22.3。构建专用环境只需安装 PyInstaller。
+使用来自 [Python.org](https://www.python.org/downloads/macos/) 的 **universal2** Python，以及支持 arm64 和 x86_64 的工具链。1.1.1 使用 Python 3.14.11 和 PyInstaller 6.22.3。构建专用环境只需安装 PyInstaller。
 
 ```bash
 python3.14 -m venv build/release-env

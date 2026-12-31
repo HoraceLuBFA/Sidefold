@@ -42,6 +42,8 @@
 
 适合在访达直接拖排的单组换位还会提供 `movePlan.manual` 和包含标题 UUID 的目标序列 `movePlan.order`。手动调整后，重新读取 `groups` 和 `favorites` 核对顺序、分组数量及版本。若 `recoveryPending` 为真，先在面板完成恢复。
 
+1.1.1 沿用 1.1.0 的工具名、输入参数和权限开关。`movePlan` 是可选返回字段。升级后重新连接 MCP 并获取新的草稿和预览令牌。隐藏状态和系统入口也参与预览校验。
+
 `favorite_change` 需要最新的 `rev`。除新增外还需普通收藏的 `id` 和 `version`。新增与移动的 `header` 使用分组的访达 `id` 或 `@loose`。新增和改路径用 `path`，移动可以用 `before` 指定组内目标收藏的 `id`。保护开关使用布尔值 `enabled`。
 
 ### 自动识别来源
