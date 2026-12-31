@@ -64,6 +64,7 @@ def groups():
         ROOT.parent / "Dividers" if DEMO else None,
         native=not DEMO,
         suggest=suggest_groups,
+        identity=recovery_identity,
     )
 
 
@@ -77,7 +78,7 @@ def run(op, **kw):
             [str(BIN / "bridge")],
             input=json.dumps(dict(op=op, **kw)).encode(),
             capture_output=True,
-            timeout=10,
+            timeout=60 if op == "checkAccess" else 10,
         )
     except subprocess.TimeoutExpired:
         raise Problem("系统响应超时，请刷新后检查收藏。")
@@ -423,6 +424,7 @@ def undo_info(rows, stack, raw):
                 previous=[g["name"] for g in last["prior"]["config"]["groups"]],
                 root=last["prior"]["config"]["root"],
                 metadataOnly=last.get("metadataOnly", False),
+                titlesOnly=last.get("titlesOnly", False),
             )
         return None
     if op == "remove":
@@ -532,6 +534,16 @@ def username(url):
     return norm(unquote(urlsplit(url).username or ""))
 
 
+def recovery_identity(mark):
+    path, url = bookmark_meta(mark)
+    if not path.startswith("/Volumes/"):
+        return path
+    # Identical mount paths may belong to different hosts or accounts.
+    if url and endpoint(url):
+        return path, endpoint(url), username(url)
+    return None
+
+
 def identify(url, vol, mounts):
     if mounts is None:
         return "待核对"
@@ -638,6 +650,41 @@ def volume_run(url, vol, unmount):
         5: "连接超时或设备离线",
     }.get(code, "连接未完成")
     return dict(outcome="failed", message=hint + "，已跳过", defer=code in (3, 5))
+
+
+def check_access(q):
+    """Opt-in diagnostic for one current, mounted Finder favorite."""
+    if DEMO or q.get("confirm") is not True:
+        raise Problem("请在正式面板中确认访问检查。")
+
+    def selected():
+        with lock:
+            doc = current()
+            g = doc["groups"]
+            if g["pending"] or g["token"] != q.get("token"):
+                raise Problem("收藏已变化，请重新检查。")
+            row = next((r for r in doc["rows"] if r["id"] == q.get("id")), None)
+            if (
+                not row
+                or row["reason"]
+                or row["version"] != q.get("version")
+                or not row.get("share")
+                or row["share"] != q.get("share")
+                or row["status"] != "已挂载"
+            ):
+                raise Problem("请核对收藏和共享挂载状态。")
+            return row["path"]
+
+    if not picker_lock.acquire(False):
+        raise Problem("请先完成已打开的访问检查或文件夹选择。")
+    try:
+        path = selected()
+        result = run("checkAccess", path=path)
+        if selected() != path or result.get("readable") is not True:
+            raise Problem("访问检查期间目标已变化，请刷新。")
+        return dict(readable=True)
+    finally:
+        picker_lock.release()
 
 
 def volume_action(q):
@@ -1152,6 +1199,8 @@ def restore_or_edit(q, undo):
 
 
 def dispatch(path, q):
+    if path == "/groups/access":
+        return check_access(q)
     if path == "/volume":
         return volume_action(q)
     if path in ("/choose", "/reveal"):
@@ -1162,9 +1211,9 @@ def dispatch(path, q):
             result = current()
             return {"same": True} if q.get("rev") == result["rev"] else result
         if path == "/groups/recover":
-            if q.get("confirm") is not True:
+            if q.get("confirm") is not True or not q.get("token"):
                 raise Problem("请先确认恢复。")
-            return dict_after(g.recover())
+            return dict_after(g.recover(reviewed=q.get("token")))
         if g.journal.exists():
             raise Problem("请先在分组管理完成恢复。")
         if path == "/groups/discover":

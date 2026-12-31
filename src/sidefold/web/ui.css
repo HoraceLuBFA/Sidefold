@@ -1663,6 +1663,22 @@ aside footer .navAction svg {
   color: var(--muted);
   padding: 7px 10px;
 }
+.accessChecks {
+  margin: 8px 0;
+}
+.accessChecks summary {
+  color: var(--blue);
+  cursor: pointer;
+}
+.accessChecks button {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin-top: 5px;
+  text-align: left;
+}
 #reviewDiff {
   margin: 14px 0 10px;
   line-height: 1.8;

@@ -29,6 +29,12 @@ cd Sidefold
 - `src/sidefold/server.py` 绑定 `127.0.0.1`。标准启动时生成新访问密钥，只有当前用户可读取本机服务文件。请求校验 Host、Origin、密钥和 JSON 类型。原有套接字安装可以使用 `serve --launchd-port PORT` 对接名为 `Web` 的本机 launchd 套接字。日常安装使用菜单栏应用即可。
 - `native/Menu.m` 提供菜单栏入口。`src/sidefold/mcp.py` 通过标准输入输出提供 JSON-RPC 工具，与页面共享相同的本机校验和提交逻辑。
 
+## 网络卷权限与换位
+
+卷已挂载、应用能够读取目录、系统允许移动收藏是三个独立检查。参考 Apple 的[网络卷用途说明](https://developer.apple.com/documentation/bundleresources/information-property-list/nsnetworkvolumesusagedescription)和[文件系统权限说明](https://developer.apple.com/forums/thread/678819)。系统依据实际调用链和代码签名识别请求程序。GUI、兼容套接字与独立命令行的授权归属可能不同，本地临时签名更新后也可能重新提示。
+
+面板的 `/groups/access` 要求确认、最新组令牌、原 UUID、版本和已挂载的共享标识。服务从实际收藏读取路径，沿用执行移动的 bridge 进程启动方式，原生端限制挂载类型并检查文件系统标识。成功只表示目录可读。Apple 在 [Core Services](https://developer.apple.com/documentation/coreservices/carbon_core/carbon_core_functions) 中已将 `LSSharedFileListItemMove` 标记为弃用。[Finder Sync](https://developer.apple.com/documentation/findersync) 提供同步状态和交互扩展，公开接口中缺少重排既有收藏的授权操作。保留人工换位与独立标题确认，避免坐标拖动及直接写入系统数据库。
+
 ## 测试
 
 整组移动分两次选择稳定子序列。先固定系统入口，再依次最大化保留的高风险收藏数和普通收藏总数，最后安排标题。原生助手退出码 2 表示移动调用返回错误，回读一致后才允许固定该项并重新规划。退出码 3 表示写入前快照冲突。恢复日志在调用前记录可能的前后顺序，明确拒绝时在回读前撤回这次写入假设。隔离的原生测试同时覆盖过期顺序拒绝、注入单项拒绝后的真实换位和撤销。
@@ -63,7 +69,7 @@ unset SIDEFOLD_HOME SIDEFOLD_NATIVE_TEST PYTHONPATH
 
 ## 构建通用应用
 
-使用来自 [Python.org](https://www.python.org/downloads/macos/) 的 **universal2** Python，以及支持 arm64 和 x86_64 的工具链。1.1.1 使用 Python 3.14.11 和 PyInstaller 6.22.3。构建专用环境只需安装 PyInstaller。
+使用来自 [Python.org](https://www.python.org/downloads/macos/) 的 **universal2** Python，以及支持 arm64 和 x86_64 的工具链。1.2.0 使用 Python 3.14.11 和 PyInstaller 6.22.3。构建专用环境只需安装 PyInstaller。
 
 ```bash
 python3.14 -m venv build/release-env

@@ -124,3 +124,84 @@ ctx.updateStudioAccess();
 assert.match($("studioMsg").textContent, /回到原顺序/);
 assert.equal($("studioApply").disabled, true);
 console.log("PASS move risks, manual order and bookmark version checks");
+
+async function checkAssistedPreview() {
+  const body = {
+    token: "interim",
+    items: groups.items.slice(1).concat(groups.items[0]),
+    starts: { "@B": "f3", "@C": "f5", "@A": "f1" },
+  };
+  ctx.previewMoves({
+    count: 2,
+    risks: [],
+    manual: "标题和收藏",
+    order: swapped.map((row) => row.id),
+    assisted: { draft: body, guide: "只拖收藏", drag: ["f1", "f2"] },
+  });
+  data.groups = { ...groups, token: "partial" };
+  data.rows = [data.rows[0], ...swapped.slice(0, -3), ...swapped.slice(-2)];
+  const last = data.rows.pop();
+  last.path = "/Volumes/Demo/Sample";
+  ctx.updateStudioAccess();
+  assert.match($("studioMsg").textContent, /请暂停拖排/);
+  assert.equal($("finishTitles").hidden, true);
+  data.rows.push({ ...last, id: "replaced" });
+  ctx.updateStudioAccess();
+  assert.match($("studioMsg").textContent, /新标识/);
+  data.rows.pop();
+  data.rows.push(last);
+  ctx.updateStudioAccess();
+  assert.equal($("finishTitles").hidden, true);
+  data.groups.token = body.token;
+  ctx.updateStudioAccess();
+  assert.equal($("finishTitles").hidden, false);
+  assert.equal($("studioApply").disabled, true);
+  const calls = [];
+  ctx.api = async () => ({ ...body, token: "invalid", create: [], retire: [],
+    items: body.items.map((item) => ({ ...item, count: 0 })) });
+  await $("finishTitles").onclick();
+  assert.equal($("studioApply").disabled, true);
+  assert.match($("studioMsg").textContent, /计划已变化/);
+  ctx.updateStudioAccess();
+  ctx.api = async (op, payload) => {
+    calls.push(op);
+    assert.deepEqual(payload, body);
+    return { ...body, token: "reviewed", create: [], retire: [] };
+  };
+  await $("finishTitles").onclick();
+  assert.deepEqual(calls, ["groups/preview"]);
+  assert.equal($("finishTitles").hidden, true);
+  assert.equal($("studioApply").textContent, "确认只移动标题");
+  assert.equal($("studioApply").disabled, false);
+  data.groups.token = "newer";
+  data.rows.pop();
+  ctx.updateStudioAccess();
+  assert.equal($("studioApply").disabled, true);
+  assert.match($("studioMsg").textContent, /请暂停拖排/);
+  console.log("PASS assisted review, missing rows and stale confirmation");
+  const selected = { id: "sample", path: "/Volumes/Media/Sample", share: "demo", version: "v" };
+  data.groups = groups;
+  ctx.confirm = () => false;
+  ctx.api = async () => { throw Error("unexpected call"); };
+  ctx.editDraft();
+  data.groups = { ...groups, token: "interim" };
+  await ctx.checkAccess(selected);
+  ctx.confirm = () => true;
+  let access = 0;
+  ctx.api = async (op, request) => {
+    access++;
+    assert.equal(op, "groups/access");
+    assert.equal(request.id, selected.id);
+    assert.equal(request.confirm, true);
+    assert.equal(request.path, undefined);
+    return { readable: true };
+  };
+  await ctx.checkAccess(selected);
+  assert.equal(access, 1);
+  assert.match($("studioMsg").textContent, /目录可读取/);
+  console.log("PASS explicit access check sends only the selected bookmark reference");
+}
+checkAssistedPreview().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

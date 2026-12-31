@@ -240,7 +240,7 @@ def keep_favorites(order, target, regular, fixed, risks):
     return stable_subset(a, b, fixed, risks)
 
 
-def group_drag_hint(state, desired, raw):
+def group_drag_plan(state, desired, raw):
     """Describe a single whole-group drag only when it reproduces the entire layout."""
     old = split_order(state["order"])
     new = split_order(desired["order"])
@@ -249,22 +249,55 @@ def group_drag_hint(state, desired, raw):
         or paths(state["config"]) != paths(desired["config"])
         or state["config"]["pattern"] != desired["config"]["pattern"]
     ):
-        return ""
+        return dict(manual="")
     hidden = {r["id"] for r in raw if r.get("hidden")}
     fixed = fixed_rows(raw) | hidden
     titles = {g["key"]: g["file"] for g in state["config"]["groups"]}
     if any(g["id"] in hidden for g in state["config"]["groups"]):
-        return ""
+        return dict(manual="")
+    ids = {g["key"]: g["id"] for g in state["config"]["groups"]}
     a, b = list(old)[1:], list(new)[1:]
     for key in sorted(a, key=lambda k: len(old[k])):
-        if fixed.intersection(old[key]):
+        if not old[key] or fixed.intersection(old[key]):
             continue
         if [k for k in a if k != key] != [k for k in b if k != key]:
             continue
         i = b.index(key) + 1
         dest = f"“{titles[b[i]]}”上方" if i < len(b) else "个人收藏末尾"
-        return f"在访达侧边栏，先把“{titles[key]}”拖到{dest}，再按原顺序将组内 {len(old[key])} 条收藏逐一拖到{dest}。完成后刷新核对。"
-    return ""
+        # A second path keeps every title in place during the Finder drags.
+        # Bind the follow-up preview to precisely that intermediate snapshot.
+        drag = old[key]
+        moving = set(drag)
+        interim = [k for k in state["order"] if k not in moving]
+        anchor = b[i] if i < len(b) else None
+        pos = interim.index(anchor) if anchor else len(interim)
+        interim[pos:pos] = drag
+        starts = {}
+        first = "@end"
+        for uid in reversed(desired["order"]):
+            if uid in ids:
+                starts[uid] = first
+            else:
+                first = uid
+        cfg = desired["config"]
+        followup = dict(
+            token=fingerprint(dict(state, order=interim)),
+            root=cfg["root"],
+            pattern=cfg["pattern"],
+            items=[dict(key=g["key"], name=g["name"]) for g in cfg["groups"]],
+            starts=starts,
+        )
+        return dict(
+            manual=f"在访达侧边栏，先把“{titles[key]}”拖到{dest}，再按原顺序将组内 {len(drag)} 条收藏逐一拖到{dest}。完成后刷新核对。",
+            order=[ids.get(k, k) for k in desired["order"]],
+            assisted=dict(
+                drag=drag,
+                before=ids.get(anchor, "@end"),
+                guide=f"保留所有标题原位。在访达侧边栏，按原顺序将“{titles[key]}”下的 {len(drag)} 条收藏逐一拖到{dest}。在行间插入线出现时松手。",
+                draft=followup,
+            ),
+        )
+    return dict(manual="")
 
 
 def split_order(order):
@@ -306,7 +339,15 @@ def place_dividers(state, entries, starts):
 
 class Groups:
     def __init__(
-        self, data, run, target, default_root=None, *, native=False, suggest=None
+        self,
+        data,
+        run,
+        target,
+        default_root=None,
+        *,
+        native=False,
+        suggest=None,
+        identity=None,
     ):
         self.data = data
         self.cfg = data / "groups.json"
@@ -315,6 +356,7 @@ class Groups:
         self.default_root = default_root or Path.home() / "Sidefold Dividers"
         self.run = run
         self.target = target
+        self.identity = identity or target
         self.native = native
         self.suggest = suggest
 
@@ -393,6 +435,9 @@ class Groups:
             # Bind review to visibility and system status without changing
             # logical equality for pre-existing undo records.
             flags=fingerprint(row_flags(raw)),
+            titleVersions=fingerprint(
+                {r["id"]: digest(r["data"]) for r in raw if r["id"] in map_id}
+            ),
             order=[map_id.get(r["id"], r["id"]) for r in raw],
             versions={r["id"]: digest(r["data"]) for r in raw if r["id"] not in map_id},
         )
@@ -654,11 +699,8 @@ class Groups:
                     for uid in after[g["key"]]
                     if uid in risks and uid not in keep
                 ],
-                manual=group_drag_hint(state, desired, raw),
+                **group_drag_plan(state, desired, raw),
             )
-            if audit["movePlan"]["manual"]:
-                ids = {g["key"]: g["id"] for g in cfg["groups"]}
-                audit["movePlan"]["order"] = [ids.get(k, k) for k in order]
         preview = dict(
             items=[
                 dict(name=g["name"], file=g["file"], count=len(after[g["key"]]))
@@ -780,10 +822,16 @@ class Groups:
         return self.commit(raw, old, new, mode="apply")
 
     def undoable(self, raw, record):
+        actual = self.capture(raw)
+        result = record["result"]
         return (
             not self.journal.exists()
             and not any(i["kind"] != "content" for i in self.inspect(raw))
-            and logical(self.capture(raw)) == logical(record["result"])
+            and logical(actual) == logical(result)
+            and (
+                not record.get("titlesOnly")
+                or actual["titleVersions"] == result.get("titleVersions")
+            )
         )
 
     def undo(self, raw, expected):
@@ -932,7 +980,11 @@ class Groups:
             path = Path(new["root"]) / entry["file"]
             uid = actual.get(key)
             if uid and self.target(data[uid]) == norm(str(path)):
-                if undoing and key in transaction.get("restoreMarks", {}):
+                if (
+                    undoing
+                    and not transaction.get("orderOnly")
+                    and key in transaction.get("restoreMarks", {})
+                ):
                     original = transaction["restoreMarks"][key]["data"]
                     if original != data[uid]:
                         self.run("update", id=uid, old=data[uid], new=original)
@@ -992,6 +1044,10 @@ class Groups:
         if order != target:
             self._reorder(raw, transaction, desired, order, target, data, undoing)
         final = self.run("list")
+        if transaction.get("orderOnly") and any(
+            r["id"] not in regular and data.get(r["id"]) != r["data"] for r in final
+        ):
+            raise SnapshotChanged("分隔标题的书签已变化。")
         if [r["id"] for r in final] != target or any(
             (
                 digest(r["data"]) != regular[r["id"]]
@@ -1066,10 +1122,21 @@ class Groups:
                     refused.append(uid)
                     if not same_relative_order(order, target, fixed):
                         names = self._blocked_labels(state, refused, data)
-                        hint = (
-                            group_drag_hint(state, desired, raw)
-                            or "请在访达侧边栏手动调整收藏，或选择只移动标题。"
-                        )
+                        assist = group_drag_plan(state, desired, raw)
+                        if (
+                            "assisted" in assist
+                            and not recovering
+                            and tx.get("applying")
+                        ):
+                            hint = (
+                                assist["assisted"]["guide"]
+                                + "随后回到预览检查标题位置。"
+                            )
+                        else:
+                            hint = (
+                                assist["manual"]
+                                or "请在访达侧边栏手动调整收藏，或选择只移动标题。"
+                            )
                         raise Problem(
                             f"{exc}受限项为{names}。此次换位需要改变受限收藏或系统入口之间的顺序。{hint}"
                         ) from exc
@@ -1165,12 +1232,23 @@ class Groups:
             inserted={},
             stack=stack,
             restoreMarks=marks,
+            applying=mode == "apply",
             repairKeys=[
                 i["key"]
                 for i in self.inspect(raw, state["config"])
                 if i["kind"] == "missing"
             ],
         )
+        # A pure reorder never owns a bookmark change. Keep path hashes only
+        # for explicit recovery after an external removal and re-add.
+        if (
+            mode in ("apply", "undo")
+            and paths(state["config"]) == paths(desired["config"])
+            and logical(dict(state, order=desired["order"])) == logical(desired)
+            and not tx["repairKeys"]
+        ):
+            tx["orderOnly"] = True
+            tx["paths"] = self._recovery_paths(raw, state["versions"])
         atomic(self.journal, tx)
         try:
             desired = {**desired, "config": self._prepare(tx, desired, raw)}
@@ -1191,7 +1269,18 @@ class Groups:
                 raise Problem("分组结果与预览有差异。")
             if mode == "apply":
                 stack = stack + [
-                    dict(op="groups", id=uuid.uuid4().hex, prior=state, result=actual)
+                    dict(
+                        op="groups",
+                        id=uuid.uuid4().hex,
+                        prior=state,
+                        result=actual,
+                        titlesOnly=bool(
+                            tx.get("orderOnly")
+                            and same_relative_order(
+                                state["order"], actual["order"], state["versions"]
+                            )
+                        ),
+                    )
                 ]
             elif mode == "undo":
                 stack = stack[:-1]
@@ -1233,16 +1322,57 @@ class Groups:
             )
         return warnings
 
-    def recover(self, *, automatic=False):
+    def _recovery_paths(self, raw, ids):
+        fixed = fixed_rows(raw)
+        return {
+            r["id"]: fingerprint(path)
+            for r in raw
+            if r["id"] in ids
+            and r["id"] not in fixed
+            and (path := self.identity(r["data"]))
+        }
+
+    def recover(self, *, automatic=False, reviewed=None):
         tx = read(self.journal)
         if not tx:
             raise Problem("当前没有待恢复的分组记录。")
         previous = tx["old"]
+        raw = self.run("list")
+        if reviewed is not None:
+            if self.view(raw)["token"] != reviewed:
+                raise Problem("恢复前边栏已变化，请重新核对。")
         if tx.get("metadataOnly"):
             self._finish(tx, previous, tx["stack"])
             return []
-        raw = self.run("list")
         versions = previous["versions"]
+        if tx.get("orderOnly"):
+            now = self.capture(raw, previous["config"])
+            if now["versions"] != versions and reviewed and not automatic:
+                # An explicit recovery can retire a pure reorder journal without
+                # writing to Finder. Never infer a replacement by name or count.
+                missing = versions.keys() - now["versions"].keys()
+                added = now["versions"].keys() - versions.keys()
+                unchanged = versions.keys() & now["versions"].keys()
+                replacements = self._recovery_paths(raw, added)
+                if (
+                    not missing
+                    or len(missing) != len(added)
+                    or not missing.issubset(tx["paths"])
+                    or added != replacements.keys()
+                    or any(versions[k] != now["versions"][k] for k in unchanged)
+                    or self.inspect(raw, previous["config"])
+                    or now["titleVersions"] != previous["titleVersions"]
+                    or sorted(tx["paths"][k] for k in missing)
+                    != sorted(replacements.values())
+                ):
+                    raise Problem("请先找回缺失的原路径并核对收藏，再重新检查恢复。")
+                if self.view(self.run("list"))["token"] != reviewed:
+                    raise Problem("恢复前边栏已变化，请重新核对。")
+                self.anchors(now["config"], now["order"])
+                self._finish(tx, now, tx["stack"])
+                return ["收藏标识已变化，已保留访达当前排列。请重新预览分组。"]
+            if now["titleVersions"] != previous["titleVersions"]:
+                tx["externalEdit"] = True
         original = [k for k in previous["order"] if k in versions]
         current = [r["id"] for r in raw if r["id"] in versions]
         if len(current) != len(versions) or len(set(current)) != len(versions):

@@ -107,6 +107,35 @@ async def run(test):
         doc = await invoke("favorites")
         assert [r["id"] for r in doc["items"]] == [r["id"] for r in original]
         assert [r["group"] for r in doc["items"]] == ["Studio"] * 3 + ["Other"] * 5
+        # Simulate dragging only ordinary bookmarks in the isolated Finder fixture.
+        draft = (await invoke("groups"))["draft"]
+        draft["items"].reverse()
+        plan = await invoke("preview_groups", draft=draft)
+        assist = plan["movePlan"]["assisted"]
+        followup = assist["draft"]
+        assert assist["before"] == "@end"
+        fixture = test.root / "example.json"
+        initial = fixture.read_bytes()
+        rows = json.loads(initial)
+        assert [r["id"] for r in rows[1:4]] == assist["drag"]
+        fixture.write_text(json.dumps(rows[:1] + rows[4:] + rows[1:4]))
+        assert (await invoke("groups"))["draft"]["token"] == followup["token"]
+        check = await invoke("preview_groups", draft=followup)
+        assert "movePlan" not in check and check["items"] == plan["items"]
+        await invoke("apply_groups", draft=followup, confirm=check["token"])
+        placed = await invoke("favorites")
+        assert placed["undo"]["titlesOnly"] is True
+        assert [r["group"] for r in placed["items"]] == ["Other"] * 5 + ["Studio"] * 3
+        await invoke(
+            "undo",
+            id=placed["undo"]["id"],
+            version=placed["undo"]["version"],
+            rev=placed["rev"],
+        )
+        assert json.loads(fixture.read_bytes()) == rows[:1] + rows[4:] + rows[1:4]
+        fixture.write_bytes(initial)
+        doc = await invoke("favorites")
+        print("MCP assisted title-only re-preview, commit and undo passed", flush=True)
         await invoke(
             "undo", id=doc["undo"]["id"], version=doc["undo"]["version"], rev=doc["rev"]
         )

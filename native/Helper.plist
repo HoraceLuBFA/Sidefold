@@ -2,6 +2,8 @@
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>app.sidefold.favorites</string>
 <key>CFBundleName</key><string>Sidefold</string>
+<key>NSNetworkVolumesUsageDescription</key>
+<string>按你的选择检查已挂载共享文件夹的读取权限，帮助诊断访达收藏换位失败。</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSBackgroundOnly</key><true/>
 </dict></plist>

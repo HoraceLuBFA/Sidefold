@@ -111,6 +111,8 @@ class Service(unittest.TestCase):
         self.assertIn("长度", json.loads(error)["error"])
         with self.assertRaises(Problem):
             self.api("/volume", {"action": "global", "enabled": True})
+        with self.assertRaises(Problem):
+            self.api("/groups/access", {"confirm": True})
         self.assertFalse(self.api("/list")["autoMount"])
 
     def setup_groups(self):

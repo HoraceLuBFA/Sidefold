@@ -233,7 +233,7 @@ class Cases(unittest.TestCase):
             "OSStatus -54",
             "Alpha / Item 0",
             "Beta / Item 4",
-            plan["manual"],
+            plan["assisted"]["guide"],
         ):
             self.assertIn(part, str(caught.exception))
         self.assertNotIn("/Volumes", str(caught.exception))
@@ -242,6 +242,136 @@ class Cases(unittest.TestCase):
         self.assertEqual(self.f.rows, before)
         self.assertEqual(read(self.groups.history), history)
         self.assertFalse(self.groups.journal.exists())
+
+    def test_assisted_swap_after_both_sides_refuse_moves(self):
+        q = self.swap_request()
+        plan = self.groups.preview(self.f.rows, q)
+        moves = plan["movePlan"]
+        assist = moves["assisted"]
+        self.assertEqual(assist["drag"], ["item-4", "item-5"])
+        self.assertEqual(assist["before"], self.f.rows[0]["id"])
+        next_draft = assist["draft"]
+        blocked = {r["id"] for r in self.orig}
+        attempts = self.reject_moves(blocked)
+        with self.assertRaisesRegex(Problem, "已恢复原布局"):
+            self.commit(q)
+        attempts.clear()
+        for uid in assist["drag"]:
+            with self.assertRaisesRegex(Problem, "边栏已变化"):
+                self.groups.preview(self.f.rows, next_draft)
+            row = next(r for r in self.f.rows if r["id"] == uid)
+            self.f.rows.remove(row)
+            self.f.rows.insert(
+                self.f.rows.index(
+                    next(r for r in self.f.rows if r["id"] == assist["before"])
+                ),
+                row,
+            )
+        interim = self.f("list")
+        self.assertEqual(self.groups.view(interim)["token"], next_draft["token"])
+        reviewed = self.groups.preview(interim, next_draft)
+        self.assertNotIn("movePlan", reviewed)
+        self.assertEqual(reviewed["items"], plan["items"])
+        with self.assertRaises(Problem):
+            self.groups.apply(interim, dict(next_draft, confirm=plan["token"]))
+        self.commit(next_draft)
+        self.assertEqual([r["id"] for r in self.f.rows], moves["order"])
+        self.undo()
+        self.assertEqual(self.f.rows, interim)
+        self.assertTrue(attempts and blocked.isdisjoint(attempts))
+        self.check_regular()
+
+    def test_assisted_downward_move_binds_versions_flags_and_empty_groups(self):
+        groups = [("a", "Alpha"), ("b", "Beta"), ("c", "Empty")]
+        self.commit(
+            self.request(groups, starts={"@a": "item-1", "@b": "item-2", "@c": "@end"})
+        )
+        q = self.request([groups[1], groups[2], groups[0]])
+        plan = self.groups.preview(self.f.rows, q)["movePlan"]
+        assist = plan["assisted"]
+        self.assertEqual(assist["before"], "@end")
+        self.assertEqual(assist["drag"], ["item-1"])
+        self.f.rows.append(self.f.rows.pop(1))
+        d = assist["draft"]
+        self.assertEqual(d["starts"], {"@b": "item-2", "@c": "item-1", "@a": "item-1"})
+        for i, changes in [
+            (0, dict(data="/changed")),
+            (-1, dict(data="/changed")),
+            (-1, dict(hidden=True)),
+            (-1, dict(special="system")),
+            (-1, dict(id="replacement")),
+        ]:
+            altered = self.f("list")
+            altered[i].update(changes)
+            with self.assertRaisesRegex(Problem, "边栏已变化"):
+                self.groups.preview(altered, d)
+        self.commit(d)
+        self.assertEqual([r["id"] for r in self.f.rows], plan["order"])
+
+    def title_stage(self):
+        q = self.swap_request()
+        assist = self.groups.preview(self.f.rows, q)["movePlan"]["assisted"]
+        self.f.rows[:] = self.f.rows[-2:] + self.f.rows[:-2]
+        self.groups.target = lambda value: value.split("#")[0]
+        return assist["draft"]
+
+    def test_title_stage_concurrent_same_path_bookmark_change(self):
+        q = self.title_stage()
+        old = self.f("list")
+        title = self.f.rows[2]
+        before = title["data"]
+        base = self.f
+
+        def replace_after_move(op, **kw):
+            result = base(op, **kw)
+            if op == "move":
+                title["data"] = before + "#fresh"
+                self.groups.run = base
+            return result
+
+        self.groups.run = replace_after_move
+        with self.assertRaisesRegex(Problem, "暂停写入"):
+            self.commit(q)
+        self.groups.recover()
+        old[2]["data"] += "#fresh"
+        self.assertEqual(self.f.rows, old)
+
+    def test_title_only_undo_requires_original_title_bookmarks(self):
+        self.commit(self.title_stage())
+        record = read(self.groups.history)[-1]
+        self.assertTrue(self.groups.undoable(self.f.rows, record))
+        self.f.rows[0]["data"] += "#fresh"
+        self.assertFalse(self.groups.undoable(self.f.rows, record))
+
+    def test_title_recovery_rechecks_review_and_readded_ids(self):
+        q = self.title_stage()
+        self.f.on_write = lambda: self.f.rows.pop(0)
+        with self.assertRaisesRegex(Problem, "暂停写入"):
+            self.commit(q)
+        token = self.groups.view(self.f.rows)["token"]
+        with self.assertRaises(Problem):
+            self.groups.recover(reviewed=token)
+        self.f.rows.insert(0, self.f.make_row(self.orig[3]["data"]))
+        before = self.f("list")
+        with self.assertRaisesRegex(Problem, "变化"):
+            self.groups.recover(reviewed=token)
+        self.f.rows[0]["data"] = "/Different/Item 3"
+        with self.assertRaisesRegex(Problem, "原路径"):
+            self.groups.recover(reviewed=self.groups.view(self.f.rows)["token"])
+        self.f.rows = copy.deepcopy(before)
+        self.groups.recover(reviewed=self.groups.view(before)["token"])
+        self.assertEqual(self.f.rows, before)
+        self.assertFalse(self.groups.journal.exists())
+
+    def test_no_assist_for_hidden_members_or_renamed_titles(self):
+        self.f.rows[0]["hidden"] = True
+        self.f.rows[-1]["hidden"] = True
+        q = self.swap_request()
+        self.assertNotIn("assisted", self.groups.preview(self.f.rows, q)["movePlan"])
+        for row in self.f.rows:
+            row["hidden"] = False
+        q = self.request([("b", "Renamed"), ("a", "Alpha")])
+        self.assertNotIn("assisted", self.groups.preview(self.f.rows, q)["movePlan"])
 
     def test_refusal_with_concurrent_move_preserves_user_order(self):
         request = self.swap_request()

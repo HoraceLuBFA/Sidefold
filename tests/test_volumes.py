@@ -77,6 +77,88 @@ class Volumes(unittest.TestCase):
         ]:
             self.assertEqual(editor.identify(self.url, self.vol, table), state)
 
+    def test_recovery_distinguishes_share_and_account(self):
+        def identity(url):
+            with patch.object(
+                editor, "bookmark_meta", return_value=("/Volumes/Media/Sample", url)
+            ):
+                return editor.recovery_identity("mark")
+
+        self.assertIsNone(identity(""))
+        self.assertNotEqual(
+            identity(self.url), identity("smb://guest@storage.invalid/Media")
+        )
+        self.assertNotEqual(
+            identity(self.url), identity("smb://member@elsewhere.invalid/Media")
+        )
+
+    def test_access_check_only_opens_current_mounted_target_after_consent(self):
+        request = dict(
+            id="abc", token="selected", share="share", version="one", confirm=True
+        )
+        row = dict(
+            self.row, status="已挂载", path="/Volumes/Media/Album", share="share"
+        )
+        doc = dict(rows=[row], groups=dict(token="selected", pending=False))
+        with (
+            patch.object(editor, "current", return_value=doc),
+            patch.object(editor, "run", return_value={"readable": True}) as run,
+        ):
+            for change in [
+                dict(confirm=False),
+                dict(confirm=1),
+                dict(id="old"),
+                dict(token="old"),
+                dict(share="other"),
+                dict(version="old"),
+            ]:
+                with self.assertRaises(Problem):
+                    editor.dispatch("/groups/access", dict(request, **change))
+            for key, value in [
+                ("status", "离线"),
+                ("status", "待核对"),
+                ("reason", "系统入口"),
+            ]:
+                with patch.dict(row, {key: value}), self.assertRaises(Problem):
+                    editor.check_access(request)
+            with patch.dict(doc["groups"], pending=True), self.assertRaises(Problem):
+                editor.check_access(request)
+            run.assert_not_called()
+            self.assertTrue(
+                editor.check_access(dict(request, path="/tmp/ignored"))["readable"]
+            )
+            run.assert_called_once_with("checkAccess", path=row["path"])
+
+    def test_access_during_external_edit_is_discarded(self):
+        req = dict(
+            id="abc", token="selected", share="share", version="one", confirm=True
+        )
+        doc = dict(
+            rows=[
+                dict(
+                    self.row,
+                    status="已挂载",
+                    path="/Volumes/Media/Album",
+                    share="share",
+                )
+            ],
+            groups=dict(token="selected", pending=False),
+        )
+        with (
+            patch.object(
+                editor,
+                "current",
+                side_effect=[
+                    doc,
+                    dict(doc, groups=dict(token="changed", pending=False)),
+                ],
+            ),
+            patch.object(editor, "run", return_value={"readable": True}),
+            self.assertRaises(Problem),
+        ):
+            editor.check_access(req)
+        self.assertFalse(editor.picker_lock.locked())
+
     def test_default_labels_group_shares_by_host_and_respect_aliases(self):
         marks = {
             "docs": ("/Volumes/Docs", "smb://studio.local/Docs"),
