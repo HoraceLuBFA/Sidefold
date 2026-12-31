@@ -24,6 +24,7 @@ cd Sidefold
 
 - `native/bridge.m` 通过 `LSSharedFileList` 获取真实条目、比较 UUID 和书签并执行更新。部分操作依赖 macOS 内部选择器。系统版本变化可能影响兼容性。程序直接向系统服务提交单项操作，保留其他收藏的书签，完成后回读验证。
 - `src/sidefold/groups.py` 为分组保留稳定键，关联标题 UUID 和空目录的设备号、文件号。预览绑定当前列表和目录状态。应用时先准备新目录，再更新标题和顺序，最后清理原先登记的空目录。提交过程使用恢复日志，遇到并发改动时保留现场。排序以带权最长公共子序列减少操作，优先保持系统入口。
+- `src/sidefold/suggestions.py` 按原有分组边界划分连续来源。默认布局使用起点，选择归并后在预览和提交时重新计算方案并核对。
 - `src/sidefold/editor.py` 解析本机书签和挂载表，处理收藏、历史、别名和共享。`native/VolumeMount.m` 使用 NetFS 的无对话框选项，卸载只接受单个卷的挂载点。`native/FinderFavorites.m` 只对用户保护名单里的隐藏条目尝试恢复显示。
 - `src/sidefold/server.py` 绑定 `127.0.0.1`。标准启动时生成新访问密钥，只有当前用户可读取本机服务文件。请求校验 Host、Origin、密钥和 JSON 类型。原有套接字安装可以使用 `serve --launchd-port PORT` 对接名为 `Web` 的本机 launchd 套接字。日常安装使用菜单栏应用即可。
 - `native/Menu.m` 提供菜单栏入口。`src/sidefold/mcp.py` 通过标准输入输出提供 JSON-RPC 工具，与页面共享相同的本机校验和提交逻辑。
@@ -34,7 +35,7 @@ cd Sidefold
 ./scripts/check.sh
 ```
 
-该命令运行隔离服务、模拟收藏、目录和权限测试。macOS 上还会编译通用原生组件，并用仅校验模式测试网络地址和卸载目标。安装 Node.js 后会额外执行前端语法检查。Python 格式检查可用 `ruff check src tests` 和 `ruff format --check src tests`。
+该命令运行隔离服务、模拟收藏、目录和权限测试。macOS 上还会编译通用原生组件，并用仅校验模式测试网络地址和卸载目标。安装 Node.js 后会额外执行前端语法和分组草稿测试。Python 格式检查可用 `ruff check src tests` 和 `ruff format --check src tests`。
 
 官方 MCP Python SDK 仅用于可选的互操作测试，建议放到单独的 Python 3.12 环境中。
 
@@ -60,7 +61,7 @@ unset SIDEFOLD_HOME SIDEFOLD_NATIVE_TEST PYTHONPATH
 
 ## 构建通用应用
 
-使用来自 [Python.org](https://www.python.org/downloads/macos/) 的 **universal2** Python，以及支持 arm64 和 x86_64 的工具链。1.0.0 使用 Python 3.14.11 和 PyInstaller 6.22.3。构建专用环境只需安装 PyInstaller。
+使用来自 [Python.org](https://www.python.org/downloads/macos/) 的 **universal2** Python，以及支持 arm64 和 x86_64 的工具链。1.1.0 使用 Python 3.14.11 和 PyInstaller 6.22.3。构建专用环境只需安装 PyInstaller。
 
 ```bash
 python3.14 -m venv build/release-env

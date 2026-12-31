@@ -230,7 +230,9 @@ def place_dividers(state, entries, starts):
 
 
 class Groups:
-    def __init__(self, data, run, target, default_root=None, *, native=False):
+    def __init__(
+        self, data, run, target, default_root=None, *, native=False, suggest=None
+    ):
         self.data = data
         self.cfg = data / "groups.json"
         self.journal = data / "group-recovery.json"
@@ -239,6 +241,7 @@ class Groups:
         self.run = run
         self.target = target
         self.native = native
+        self.suggest = suggest
 
     def root(self, value, existing=False):
         if (
@@ -512,7 +515,18 @@ class Groups:
         assign = q.get("loose", LOOSE)
         if assign not in after:
             raise Problem("请选择现有收藏的去向。")
-        if "starts" in q:
+        if "combineSources" in q:
+            if "starts" in q or routes or assign != LOOSE or not self.suggest:
+                raise Problem("归并来源时请单独使用归并建议。")
+            proposal, after = self.suggest(raw, True)
+            suggested = proposal["draft"]
+            if (
+                q["combineSources"] != suggested["combineSources"]
+                or list(newer) != [g["key"] for g in suggested["items"]]
+                or not set(older).issubset(newer)
+            ):
+                raise Problem("来源建议已变化，请重新获取并检查。")
+        elif "starts" in q:
             if routes or assign != LOOSE:
                 raise Problem("按原顺序分组时，请只指定起始收藏。")
             after = place_dividers(state, entries, q["starts"])
@@ -572,6 +586,10 @@ class Groups:
             preview["starts"] = q["starts"]
             # Bind the explicit placement mode as well as the resulting layout.
             preview["token"] = fingerprint([preview["token"], q["starts"]])
+        if "combineSources" in q:
+            preview["combineSources"] = q["combineSources"]
+            preview["sections"] = proposal["sections"]
+            preview["token"] = fingerprint([preview["token"], q["combineSources"]])
         return state, desired, preview
 
     def audit(self, state, desired, raw, recovering=False):

@@ -1415,6 +1415,29 @@ aside footer .navAction svg {
 #studio h3.styleHead {
   margin-top: 20px;
 }
+.sourceTools {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#suggestSources,
+.sourceSwitch {
+  background: var(--on);
+  color: var(--blue);
+  border-color: transparent;
+}
+.sourceSwitch {
+  margin: 10px 0 6px;
+}
+.sourceName {
+  min-width: 0;
+  font-weight: 550;
+}
+.sourceName .sub {
+  color: var(--muted);
+  font-weight: 400;
+}
 #placement {
   display: flex;
   align-items: center;

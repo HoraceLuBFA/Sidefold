@@ -15,16 +15,16 @@ def demo(root, op, **req):
 
     if rows is None:
         rows = [
-            make("/Example/" + s)
+            make(s)
             for s in (
-                "Studio",
-                "Inbox",
-                "Briefs",
-                "Design/Archive",
-                "Research",
-                "Travel",
-                "Photo/Archive",
-                "References",
+                "/Example/Studio",
+                "/Example/Inbox",
+                "/Example/Briefs",
+                "/Volumes/Studio/Design/Archive",
+                "/Volumes/Studio/Research",
+                "/Volumes/Media/Travel",
+                "/Volumes/Media/Photo/Archive",
+                "/Volumes/Studio/References",
             )
         ]
         atomic(path, rows)

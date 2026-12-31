@@ -162,6 +162,37 @@ class Service(unittest.TestCase):
         self.assertFalse(doc["groups"]["ready"])
         self.assertIsNone(doc["undo"])
 
+    def test_source_proposals_are_read_only_and_bound_to_their_mode(self):
+        original = self.api("/list")
+        keep = self.api("/groups/suggest", {})
+        merge = self.api("/groups/suggest", {"combine": True})
+        self.assertEqual(merge["sections"][1]["ranges"], [[4, 5], [8, 8]])
+        self.assertEqual(keep["sections"][-1]["name"], "Studio (2)")
+        self.assertEqual(self.api("/list"), original)
+        draft = merge["draft"]
+        for bad in (
+            dict(draft, starts=keep["draft"]["starts"]),
+            dict(draft, combineSources="expired"),
+            dict(draft, items=draft["items"][::-1]),
+        ):
+            with self.assertRaises(Problem):
+                self.api("/groups/preview", bad)
+        plan = self.api("/groups/preview", keep["draft"])
+        with self.assertRaises(Problem):
+            self.api("/groups/apply", dict(draft, confirm=plan["token"]))
+        self.assertFalse(Path(draft["root"]).exists())
+        doc = self.api("/groups/apply", dict(keep["draft"], confirm=plan["token"]))
+        self.assertEqual(
+            [r["id"] for r in doc["rows"] if not r["header"]],
+            [r["id"] for r in original["rows"]],
+        )
+        same = self.api("/groups/suggest", {})
+        self.assertEqual(same["draft"]["items"], keep["draft"]["items"])
+        self.assertEqual(same["repeats"], 0)
+        with self.assertRaises(Problem):
+            self.api("/groups/preview", draft)
+        self.assertEqual(self.undo(doc)["rows"], original["rows"])
+
     def test_restart_with_fresh_key(self):
         doc = self.setup_groups()
         first = self.state
@@ -225,7 +256,7 @@ class Service(unittest.TestCase):
         self.assertEqual(out[1]["result"]["protocolVersion"], "2025-11-25")
         self.assertEqual(
             {x["name"] for x in out[2]["result"]["tools"]},
-            {"groups", "favorites", "shares", "preview_groups"},
+            {"groups", "favorites", "shares", "preview_groups", "suggest_groups"},
         )
         self.assertFalse(out[3]["result"]["isError"])
         self.assertEqual(

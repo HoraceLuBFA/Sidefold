@@ -29,6 +29,7 @@ from .storage import (
     private_dir,
     read,
 )
+from .suggestions import propose
 
 ROOT = data_path()
 HOME = Path.home()
@@ -55,7 +56,12 @@ def initialize():
 
 def groups():
     return Groups(
-        ROOT, run, target, ROOT.parent / "Dividers" if DEMO else None, native=not DEMO
+        ROOT,
+        run,
+        target,
+        ROOT.parent / "Dividers" if DEMO else None,
+        native=not DEMO,
+        suggest=suggest_groups,
     )
 
 
@@ -347,6 +353,38 @@ def describe(raw):
     for r in result:
         r["duplicate"] = names[r["name"].casefold()] > 1
     return result
+
+
+def source_identity(row, url):
+    """Use bookmark identity rather than an alias, even when a share is offline."""
+    if row["volume"]:
+        host = alias_for(url)
+        if host:
+            return ("host", host), row["device"]
+        return ("volume", row["volume"]), row["volume"]
+    path = Path(row["path"])
+    cloud = HOME / "Library/CloudStorage"
+    icloud = HOME / "Library/Mobile Documents/com~apple~CloudDocs"
+    if cloud in path.parents:
+        provider = path.relative_to(cloud).parts[0]
+        return ("cloud", provider), provider.split("-")[0] or "云存储"
+    if path == icloud or icloud in path.parents:
+        return ("cloud", "iCloud Drive"), "iCloud Drive"
+    return ("local",), row["device"]
+
+
+def suggest_groups(raw, combine=False):
+    view = groups().view(raw)
+    rows = []
+    for record, row in zip(raw, describe(raw)):
+        if row["header"]:
+            continue
+        if not row["path"] and not record["special"]:
+            source, label = ("unknown", row["id"]), "待核对"
+        else:
+            source, label = source_identity(row, bookmark_meta(record["data"])[1])
+        rows.append(dict(id=row["id"], source=source, label=label))
+    return propose(view, rows, combine)
 
 
 def undo_info(rows, stack, raw):
@@ -1112,6 +1150,11 @@ def dispatch(path, q):
             return g.discover(run("list"), q)[2]
         if path == "/groups/adopt":
             return dict_after(g.adopt(run("list"), q))
+        if path == "/groups/suggest":
+            combine = q.get("combine", False)
+            if type(combine) is not bool:
+                raise Problem("请选择是否归并同一来源。")
+            return suggest_groups(run("list"), combine)[0]
         if path == "/groups/preview":
             return g.preview(run("list"), q)
         if path == "/groups/apply":
