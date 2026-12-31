@@ -12,7 +12,16 @@ import time
 import uuid
 from pathlib import Path
 
-from .storage import Problem, atomic, digest, fingerprint, norm, read
+from .storage import (
+    MoveRefused,
+    Problem,
+    SnapshotChanged,
+    atomic,
+    digest,
+    fingerprint,
+    norm,
+    read,
+)
 
 DEFAULT = "━━ {name} ━━"
 STYLES = [
@@ -172,8 +181,8 @@ def logical(state):
     )
 
 
-def stable_subset(order, target, pinned):
-    """Weighted LCS. Keep system favorites stationary whenever possible."""
+def stable_subset(order, target, pinned, preferred=()):
+    """Lexicographic LCS: all fixed rows, then risky rows, then total length."""
     index = {k: i for i, k in enumerate(target)}
     scores = []
     parents = []
@@ -181,15 +190,81 @@ def stable_subset(order, target, pinned):
         candidates = (j for j in range(i) if index[order[j]] < index[item])
         j = max(candidates, key=scores.__getitem__, default=-1)
         parents.append(j)
-        scores.append(
-            (len(order) + 1 if item in pinned else 1) + (scores[j] if j >= 0 else 0)
-        )
+        fixed, risky, size = scores[j] if j >= 0 else (0, 0, 0)
+        scores.append((fixed + (item in pinned), risky + (item in preferred), size + 1))
     result = set()
     j = max(range(len(scores)), key=scores.__getitem__, default=-1)
     while j >= 0:
         result.add(order[j])
         j = parents[j]
     return result
+
+
+def move_risk(path):
+    """Hints only. Never resolve a bookmark or probe a potentially offline share."""
+    if path.startswith("/Volumes/"):
+        return "外部卷"
+    home = Path.home()
+    if any(
+        home / name in Path(path).parents
+        for name in ("Desktop", "Documents", "Downloads")
+    ):
+        return "本机受保护目录"
+    return ""
+
+
+def fixed_rows(raw):
+    return {r["id"] for r in raw if r.get("special") or r.get("pinned")}
+
+
+def row_flags(raw):
+    return {r["id"]: (r.get("hidden"), r.get("special"), r.get("pinned")) for r in raw}
+
+
+def flags_changed(before, after):
+    # A group edit may legitimately insert or retire titles.
+    old, new = row_flags(before), row_flags(after)
+    return any(old[k] != new[k] for k in old.keys() & new.keys())
+
+
+def same_relative_order(order, target, keys):
+    return [k for k in order if k in keys] == [k for k in target if k in keys]
+
+
+def keep_favorites(order, target, regular, fixed, risks):
+    """Choose the same stable favorites in preview and execution, independent of titles."""
+    a = [k for k in order if k in regular]
+    b = [k for k in target if k in regular]
+    if a == b:
+        return set(a)
+    return stable_subset(a, b, fixed, risks)
+
+
+def group_drag_hint(state, desired, raw):
+    """Describe a single whole-group drag only when it reproduces the entire layout."""
+    old = split_order(state["order"])
+    new = split_order(desired["order"])
+    if (
+        old != new
+        or paths(state["config"]) != paths(desired["config"])
+        or state["config"]["pattern"] != desired["config"]["pattern"]
+    ):
+        return ""
+    hidden = {r["id"] for r in raw if r.get("hidden")}
+    fixed = fixed_rows(raw) | hidden
+    titles = {g["key"]: g["file"] for g in state["config"]["groups"]}
+    if any(g["id"] in hidden for g in state["config"]["groups"]):
+        return ""
+    a, b = list(old)[1:], list(new)[1:]
+    for key in sorted(a, key=lambda k: len(old[k])):
+        if fixed.intersection(old[key]):
+            continue
+        if [k for k in a if k != key] != [k for k in b if k != key]:
+            continue
+        i = b.index(key) + 1
+        dest = f"“{titles[b[i]]}”上方" if i < len(b) else "个人收藏末尾"
+        return f"在访达侧边栏，先把“{titles[key]}”拖到{dest}，再按原顺序将组内 {len(old[key])} 条收藏逐一拖到{dest}。完成后刷新核对。"
+    return ""
 
 
 def split_order(order):
@@ -315,6 +390,9 @@ class Groups:
         map_id = {g["id"]: g["key"] for g in cfg["groups"]}
         return dict(
             config=cfg,
+            # Bind review to visibility and system status without changing
+            # logical equality for pre-existing undo records.
+            flags=fingerprint(row_flags(raw)),
             order=[map_id.get(r["id"], r["id"]) for r in raw],
             versions={r["id"]: digest(r["data"]) for r in raw if r["id"] not in map_id},
         )
@@ -562,6 +640,25 @@ class Groups:
         if logical(desired) == logical(state):
             raise Problem("当前设置与访达一致。")
         audit = self.audit(state, desired, raw)
+        if not same_relative_order(state["order"], order, state["versions"]):
+            fixed = fixed_rows(raw)
+            risks = self._risks(raw, state["versions"])
+            keep = keep_favorites(
+                state["order"], order, state["versions"], fixed, risks
+            )
+            audit["movePlan"] = dict(
+                count=len(state["versions"]) - len(keep),
+                risks=[
+                    dict(group=g["name"], reason=risks[uid], id=uid)
+                    for g in [dict(key=LOOSE, name=UNASSIGNED), *entries]
+                    for uid in after[g["key"]]
+                    if uid in risks and uid not in keep
+                ],
+                manual=group_drag_hint(state, desired, raw),
+            )
+            if audit["movePlan"]["manual"]:
+                ids = {g["key"]: g["id"] for g in cfg["groups"]}
+                audit["movePlan"]["order"] = [ids.get(k, k) for k in order]
         preview = dict(
             items=[
                 dict(name=g["name"], file=g["file"], count=len(after[g["key"]]))
@@ -582,6 +679,8 @@ class Groups:
             count=len(state["versions"]),
             token=fingerprint([state, desired, audit]),
         )
+        if "movePlan" in audit:
+            preview["movePlan"] = audit["movePlan"]
         if "starts" in q:
             preview["starts"] = q["starts"]
             # Bind the explicit placement mode as well as the resulting layout.
@@ -592,18 +691,21 @@ class Groups:
             preview["token"] = fingerprint([preview["token"], q["combineSources"]])
         return state, desired, preview
 
+    def _risks(self, raw, regular):
+        return {
+            row["id"]: risk
+            for row in raw
+            if row["id"] in regular and (risk := move_risk(self.target(row["data"])))
+        }
+
     def audit(self, state, desired, raw, recovering=False):
         old = state["config"]
         new = desired["config"]
         root = self.root(new["root"])
         old_paths = paths(old)
         old_folders = {norm(str(old_paths[g["key"]])): g for g in old["groups"]}
-        if any(r["id"] in state["versions"] and r.get("special") for r in raw):
-            special = {r["id"] for r in raw if r.get("special")}
-            if [k for k in state["order"] if k in special] != [
-                k for k in desired["order"] if k in special
-            ]:
-                raise Problem("请保持访达系统入口之间的相对顺序。")
+        if not same_relative_order(state["order"], desired["order"], fixed_rows(raw)):
+            raise Problem("请保持访达系统入口之间的相对顺序。")
         if any(p == root or p in root.parents for p in old_paths.values()):
             raise Problem("分隔符的总目录应位于各分组文件夹之外。")
         if len(new["groups"]) > MAX_GROUPS:
@@ -887,31 +989,8 @@ class Groups:
         target = [actual.get(key, key) for key in desired["order"]]
         if len(target) != len(order) or set(order) != set(target):
             raise Problem("分组计划中的收藏数量或位置有变化。")
-        pinned = {r["id"] for r in raw if r.get("special") or r.get("pinned")}
-        if [k for k in order if k in pinned] != [k for k in target if k in pinned]:
-            raise Problem("请保持访达系统入口之间的相对顺序。")
         if order != target:
-            if [k for k in order if k in regular] == [
-                k for k in target if k in regular
-            ]:
-                pinned.update(regular)
-            keep = stable_subset(order, target, pinned)
-            previous = ""
-            for uid in target:
-                if uid not in keep:
-                    moved = order.copy()
-                    moved.remove(uid)
-                    moved.insert(moved.index(previous) + 1 if previous else 0, uid)
-                    # A crash can leave either side of our last move on disk.
-                    # Title-only edits never authorize reordering regular rows.
-                    if uid in regular:
-                        transaction["regularMove"] = [
-                            [k for k in seq if k in regular] for seq in (order, moved)
-                        ]
-                        atomic(self.journal, transaction)
-                    self.run("move", order=order, id=uid, old=data[uid], after=previous)
-                    order = moved
-                previous = uid
+            self._reorder(raw, transaction, desired, order, target, data, undoing)
         final = self.run("list")
         if [r["id"] for r in final] != target or any(
             (
@@ -925,6 +1004,90 @@ class Groups:
         if not undoing:
             self.anchors(new, desired["order"])
         return final
+
+    def _reorder(self, raw, tx, desired, order, target, data, recovering):
+        state = tx["old"]
+        regular = state["versions"]
+        fixed = fixed_rows(raw).intersection(regular)
+        if recovering and "moveCandidates" in tx:
+            # Reverse only our own moves, including a possibly interrupted last call.
+            fixed.update(set(regular).difference(tx["moveCandidates"]))
+        if not same_relative_order(order, target, fixed):
+            raise Problem("请保持访达系统入口之间的相对顺序。")
+        risks = self._risks(raw, regular)
+        refused = []
+        while order != target:
+            # Optimize ordinary rows first. A divider never justifies an extra favorite move.
+            stationary = keep_favorites(order, target, regular, fixed, risks)
+            keep = stable_subset(order, target, stationary)
+            previous = ""
+            for uid in target:
+                if uid in keep:
+                    previous = uid
+                    continue
+                moved = order.copy()
+                moved.remove(uid)
+                moved.insert(moved.index(previous) + 1 if previous else 0, uid)
+                if uid in regular:
+                    # A crash can leave either side of the last move on disk.
+                    tx["regularMove"] = [
+                        [k for k in seq if k in regular] for seq in (order, moved)
+                    ]
+                    candidates = tx.setdefault("moveCandidates", [])
+                    first_attempt = uid not in candidates
+                    if first_attempt:
+                        candidates.append(uid)
+                    atomic(self.journal, tx)
+                try:
+                    self.run("move", order=order, id=uid, old=data[uid], after=previous)
+                except MoveRefused as exc:
+                    # Disown the refused move before a potentially failing read.
+                    if uid in regular:
+                        if first_attempt:
+                            candidates.remove(uid)
+                        tx["regularMove"] = tx["regularMove"][:1]
+                        atomic(self.journal, tx)
+                    # An OSStatus alone says nothing about the actual state of the list.
+                    current = self.run("list")
+                    if (
+                        [r["id"] for r in current] != order
+                        or any(r["data"] != data[r["id"]] for r in current)
+                        or flags_changed(raw, current)
+                    ):
+                        tx["externalEdit"] = True
+                        atomic(self.journal, tx)
+                        raise Problem("移动时收藏发生了变化，请重新核对。") from exc
+                    if uid not in regular:
+                        raise Problem(
+                            f"分隔标题“{Path(self.target(data[uid])).name}”移动失败。{exc}"
+                        ) from exc
+                    # Each refusal strictly enlarges the fixed set. Never retry that row.
+                    fixed.add(uid)
+                    refused.append(uid)
+                    if not same_relative_order(order, target, fixed):
+                        names = self._blocked_labels(state, refused, data)
+                        hint = (
+                            group_drag_hint(state, desired, raw)
+                            or "请在访达侧边栏手动调整收藏，或选择只移动标题。"
+                        )
+                        raise Problem(
+                            f"{exc}受限项为{names}。此次换位需要改变受限收藏或系统入口之间的顺序。{hint}"
+                        ) from exc
+                    break
+                order = moved
+                previous = uid
+        if refused:
+            tx["rerouted"] = len(refused)
+
+    def _blocked_labels(self, state, refused, data):
+        groups = {g["key"]: g["name"] for g in state["config"]["groups"]}
+        labels = {}
+        for key, items in split_order(state["order"]).items():
+            for uid in items:
+                if uid in refused:
+                    leaf = " ".join(Path(self.target(data[uid])).name.split())[:64]
+                    labels[uid] = f"“{groups.get(key, UNASSIGNED)} / {leaf or '收藏'}”"
+        return "、".join(labels[uid] for uid in refused)
 
     def _finish(self, tx, state, stack):
         # Journal first; a crash between these two writes can be recovered.
@@ -1017,6 +1180,8 @@ class Groups:
                 # Allow the Finder file observers to switch to the new folders.
                 time.sleep(0.8)
                 final = self.run("list")
+            if flags_changed(raw, final):
+                raise SnapshotChanged("收藏显示状态或系统入口已变化。")
             if any(
                 i["kind"] != "content" for i in self.inspect(final, desired["config"])
             ):
@@ -1039,11 +1204,14 @@ class Groups:
                     remap_history(stack, previous[g["key"]], g["id"])
             self._finish(tx, actual, stack)
         except Exception as exc:
+            if isinstance(exc, SnapshotChanged):
+                tx["externalEdit"] = True
+                atomic(self.journal, tx)
             try:
                 self.recover(automatic=True)
             except Exception as failure:
                 raise Problem(
-                    "边栏同时发生了其他变化，已暂停写入并保留恢复记录。请先查看分组管理。"
+                    "自动恢复需要进一步核对，已暂停写入并保留恢复记录。请先查看分组管理。"
                 ) from failure
             raise Problem(
                 "已恢复原布局。"
@@ -1059,6 +1227,10 @@ class Groups:
                 warnings.extend(self._confirm_retirement(final, relocated))
             except (Problem, OSError):
                 warnings.append("分组已提交，请在分组管理中复核标题和目录。")
+        if tx.get("rerouted"):
+            warnings.append(
+                f"已跳过 {tx['rerouted']} 条受限收藏，通过移动其他项完成排序。"
+            )
         return warnings
 
     def recover(self, *, automatic=False):
@@ -1075,7 +1247,9 @@ class Groups:
         current = [r["id"] for r in raw if r["id"] in versions]
         if len(current) != len(versions) or len(set(current)) != len(versions):
             raise Problem("普通收藏清单已变化，请核对后恢复。")
-        external = current != original and current not in tx.get("regularMove", [])
+        external = tx.get("externalEdit") or (
+            current != original and current not in tx.get("regularMove", [])
+        )
         if external:
             if automatic:
                 raise Problem("普通收藏顺序已在外部更改。")

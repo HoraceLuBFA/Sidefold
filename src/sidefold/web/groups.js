@@ -46,8 +46,47 @@ function updateStudioAccess() {
       btn("分组管理", () => openStudio()),
     );
   }
-  if (studio.open && draft && draft.token !== g.token && !panelBusy)
+  if (!studio.open || !draft || panelBusy) return;
+  if (g.pending && studioMode === "apply") {
+    $("studioApply").disabled = true;
+    message("请暂停拖排，关闭窗口后重新打开分组管理，核对恢复记录。");
+    return;
+  }
+  if (draft.token === g.token) {
+    if (draft.checkingOrder)
+      message("访达已回到原顺序，请返回编辑后重新检查。");
+    return;
+  }
+  if (studioMode === "apply") $("studioApply").disabled = true;
+  if (studioMode !== "apply" || !draft.expected) {
     message("访达已变化，请关闭后重新载入分组。");
+    return;
+  }
+  draft.checkingOrder = true;
+  const expected = draft.expected;
+  const byId = new Map(expected.map((r) => [r.id, r]));
+  if (
+    g.issues.length ||
+    data.rows.length !== expected.length ||
+    data.rows.some((row) => {
+      const old = byId.get(row.id);
+      return (
+        !old ||
+        row.version !== old.version ||
+        row.hidden !== old.hidden ||
+        row.reason !== old.reason ||
+        row.header !== old.header
+      );
+    })
+  ) {
+    message("收藏内容或显示状态已变化，请关闭窗口重新核对。");
+    return;
+  }
+  message(
+    data.rows.every((row, i) => row.id === expected[i].id)
+      ? "已核对访达，标题、收藏顺序和书签版本与预览一致。可以关闭窗口。"
+      : "访达顺序正在变化。请按预览继续拖排，或关闭窗口重新载入。",
+  );
 }
 function message(text = "") {
   $("studioMsg").textContent = text;
@@ -75,6 +114,7 @@ function openStudio() {
     token: g.token,
     items: g.items.map((x) => ({ ...x })),
     original: g,
+    rows: data.rows,
     favorites: data.rows.filter((r) => !r.header),
     starts: new Map(),
     loose,
@@ -387,6 +427,8 @@ function destinations() {
 }
 function editDraft() {
   reviewed = null;
+  draft.expected = null;
+  draft.checkingOrder = false;
   studioMode = "draft";
   message();
   flipBusy(false);
@@ -434,6 +476,26 @@ function reviewMode(mode, title, root, button) {
 }
 function detail(text) {
   $("reviewDiff").append(el("div", "", text));
+}
+function previewMoves(plan) {
+  detail(
+    "预计移动 " +
+      plan.count +
+      " 条普通收藏。遇到访达拒绝时，会尝试移动其他项以达到相同顺序。",
+  );
+  const rows = new Map(draft.rows.map((r) => [r.id, r]));
+  if (plan.risks.length) {
+    detail("以下收藏可能受 macOS 限制，已连接的卷也可能受限。");
+    for (const r of plan.risks)
+      detail([r.group, rows.get(r.id)?.name, r.reason].join(" · "));
+  }
+  if (plan.manual) {
+    detail(
+      "也可按以下步骤手动调整。仅拖动侧边栏中的收藏，保留此预览可自动核对顺序。",
+    );
+    detail(plan.manual);
+    draft.expected = plan.order.map((id) => rows.get(id));
+  }
 }
 function reviewRepair(pending) {
   reviewMode(
@@ -640,6 +702,7 @@ async function performLayout() {
         r.combineSources ? "确认归并并移动收藏" : "应用到访达",
       );
       if (r.starts) detail("只调整分隔标题，所有普通收藏保持原顺序。");
+      if (r.movePlan) previewMoves(r.movePlan);
       if (r.combineSources) {
         detail("将移动普通收藏以归并同一来源。各组内按原顺序排列。");
         for (const s of r.sections)
@@ -702,9 +765,11 @@ async function performLayout() {
     );
   } catch (e) {
     message(e.message);
+    if (studioMode === "apply") reviewed = null;
   } finally {
     busy = false;
     flipBusy(false);
+    if (studioMode === "apply" && !reviewed) $("studioApply").disabled = true;
   }
 }
 $("studioApply").onclick = performLayout;

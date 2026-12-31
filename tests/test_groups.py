@@ -1,11 +1,32 @@
 import copy
 import itertools
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from sidefold import editor
 from sidefold.groups import DEFAULT, LOOSE, Groups, stable_subset
-from sidefold.storage import Problem, read
+from sidefold.storage import MoveRefused, Problem, read
+
+
+class NativeErrors(unittest.TestCase):
+    @patch.object(editor, "DEMO", False)
+    @patch.object(editor.subprocess, "run")
+    def test_only_explicit_native_move_errors_are_retryable(self, run):
+        for op, code, error in [
+            ("move", 2, MoveRefused),
+            ("move", 1, Problem),
+            ("move", -9, Problem),
+            ("update", 2, Problem),
+        ]:
+            run.return_value = subprocess.CompletedProcess(
+                [], code, stderr=b"OSStatus -54"
+            )
+            with self.assertRaisesRegex(Problem, "OSStatus -54") as failure:
+                editor.run(op)
+            self.assertIs(type(failure.exception), error)
 
 
 class FakeFinder:
@@ -108,6 +129,248 @@ class Cases(unittest.TestCase):
             ),
             self.orig,
         )
+
+    def swap_request(self):
+        self.orig = self.f("list")
+        self.commit(
+            self.request(
+                [("a", "Alpha"), ("b", "Beta")],
+                starts={"@a": "item-1", "@b": "item-4"},
+            )
+        )
+        self.f.moved.clear()
+        return self.request([("b", "Beta"), ("a", "Alpha")])
+
+    def reject_moves(self, blocked, callback=None):
+        attempts = []
+
+        def run(op, **kw):
+            if op == "move":
+                attempts.append(kw["id"])
+                if kw["id"] in blocked:
+                    if callback:
+                        callback(kw)
+                    raise MoveRefused("访达拒绝移动该收藏（OSStatus -54）。")
+            return self.f(op, **kw)
+
+        self.groups.run = run
+        return attempts
+
+    def test_prefer_stationary_remote_and_private_favorites(self):
+        self.f.rows[3]["data"] = "/Volumes/Storage/Archive"
+        self.f.rows[4]["data"] = str(Path.home() / "Documents" / "Notes")
+        self.f.rows[4]["hidden"] = True
+        request = self.swap_request()
+        before = self.f("list")
+        attempts = self.reject_moves({"item-4", "item-5"})
+        plan = self.groups.preview(before, request)["movePlan"]
+        self.assertEqual(plan["count"], 3)
+        self.assertEqual(plan["risks"], [])
+        self.assertIn("Alpha", plan["manual"])
+        self.assertIn("末尾", plan["manual"])
+        self.assertFalse(attempts)
+        self.commit(request)
+        self.assertEqual([r["id"] for r in self.f.rows], plan["order"])
+        self.check_regular()
+        self.undo()
+        self.assertEqual(self.f.rows, before)
+        self.assertFalse({"item-4", "item-5"}.intersection(attempts))
+
+    def test_refusal_after_partial_move_replans_and_undoes(self):
+        request = self.swap_request()
+        before = self.f("list")
+        attempts = self.reject_moves({"item-5"})
+        plan = self.groups.preview(before, request)["movePlan"]
+        self.assertEqual(plan["count"], 2)
+        self.assertIn("Beta", plan["manual"])
+        self.assertIn("上方", plan["manual"])
+        self.assertIn("跳过 1 条", self.commit(request)[0])
+        self.assertEqual(attempts.count("item-5"), 1)
+        self.assertLess(attempts.index("item-4"), attempts.index("item-5"))
+        self.assertEqual([r["id"] for r in self.f.rows], plan["order"])
+        self.check_regular()
+        self.undo()
+        self.assertEqual(self.f.rows, before)
+        self.assertFalse(self.groups.journal.exists())
+
+    def test_undo_lost_reply_after_write_preserves_history_for_retry(self):
+        request = self.swap_request()
+        old = self.f("list")
+        self.commit(request)
+        applied = self.f("list")
+        history = read(self.groups.history)
+
+        def lost_reply(op, **kw):
+            result = self.f(op, **kw)
+            if op == "move" and kw["id"] in {"item-4", "item-5"}:
+                self.groups.run = self.f
+                raise Problem("timeout after write")
+            return result
+
+        self.groups.run = lost_reply
+        with self.assertRaisesRegex(Problem, "timeout after write"):
+            self.undo()
+        self.assertEqual(self.f.rows, applied)
+        self.assertEqual(read(self.groups.history), history)
+        self.assertFalse(self.groups.journal.exists())
+        self.undo()
+        self.assertEqual(self.f.rows, old)
+
+    def test_conflicting_refusals_rollback_only_our_moves(self):
+        for row in self.f.rows:
+            row["data"] = "/Volumes/Storage" + row["data"]
+        request = self.swap_request()
+        before = self.f("list")
+        history = read(self.groups.history)
+        attempts = self.reject_moves({"item-5", "item-1"})
+        plan = self.groups.preview(before, request)["movePlan"]
+        self.assertEqual([x["id"] for x in plan["risks"]], ["item-4", "item-5"])
+        self.assertEqual(plan["risks"][0]["reason"], "外部卷")
+        with self.assertRaises(Problem) as caught:
+            self.commit(request)
+        for part in (
+            "已恢复原布局",
+            "OSStatus -54",
+            "Alpha / Item 0",
+            "Beta / Item 4",
+            plan["manual"],
+        ):
+            self.assertIn(part, str(caught.exception))
+        self.assertNotIn("/Volumes", str(caught.exception))
+        self.assertEqual(attempts.count("item-1"), 1)
+        self.assertEqual(attempts.count("item-5"), 1)
+        self.assertEqual(self.f.rows, before)
+        self.assertEqual(read(self.groups.history), history)
+        self.assertFalse(self.groups.journal.exists())
+
+    def test_refusal_with_concurrent_move_preserves_user_order(self):
+        request = self.swap_request()
+
+        def change(kw):
+            # Even if the user's edit happens to match the in-flight move.
+            self.f("move", **kw)
+
+        attempts = self.reject_moves({"item-4"}, change)
+        with self.assertRaisesRegex(Problem, "暂停写入"):
+            self.commit(request)
+        self.assertEqual(attempts[-1], "item-4")
+        self.assertTrue(self.groups.journal.exists())
+        current = [r for r in self.f.rows if r in self.orig]
+        self.assertTrue(self.groups.recover())
+        self.assertEqual([r for r in self.f.rows if r in self.orig], current)
+        self.assertEqual(attempts.count("item-4"), 1)
+
+    def test_native_stale_order_matching_intended_move_is_not_rolled_back(self):
+        request = self.swap_request()
+
+        def concurrent(op, **kw):
+            if op == "move" and kw["id"] == "item-4":
+                self.groups.run = self.f
+                self.f(op, **kw)  # The user made the same move before the native call.
+                stale = subprocess.CompletedProcess([], 3, stderr=b"stale")
+                with (
+                    patch.object(editor, "DEMO", False),
+                    patch.object(editor.subprocess, "run", return_value=stale),
+                ):
+                    return editor.run(op, **kw)
+            return self.f(op, **kw)
+
+        self.groups.run = concurrent
+        with self.assertRaisesRegex(Problem, "暂停写入"):
+            self.commit(request)
+        current = [r for r in self.f.rows if r in self.orig]
+        self.assertEqual(current[0]["id"], "item-4")
+        self.groups.recover()
+        self.assertEqual([r for r in self.f.rows if r in self.orig], current)
+
+    def test_refusal_and_failed_reread_never_claim_a_user_move(self):
+        request = self.swap_request()
+        failed = False
+
+        def interrupted(op, **kw):
+            nonlocal failed
+            if failed and op == "list":
+                self.groups.run = self.f
+                raise Problem("timeout")
+            if op == "move" and kw["id"] == "item-4":
+                self.f(op, **kw)
+                failed = True
+                raise MoveRefused("refused")
+            return self.f(op, **kw)
+
+        self.groups.run = interrupted
+        with self.assertRaisesRegex(Problem, "暂停写入"):
+            self.commit(request)
+        self.groups.recover()
+        self.assertEqual(next(r for r in self.f.rows if r in self.orig)["id"], "item-4")
+
+    def test_visibility_change_invalidates_review_and_final_check(self):
+        request = self.swap_request()
+        preview = self.groups.preview(self.f("list"), request)
+        self.f.rows[1]["hidden"] = True
+        with self.assertRaisesRegex(Problem, "变化|预览"):
+            self.groups.apply(self.f("list"), dict(request, confirm=preview["token"]))
+        self.assertFalse(self.f.moved)
+        self.f.rows[1]["hidden"] = False
+
+        def change_visibility():
+            self.f.rows[1]["hidden"] = True
+
+        self.f.on_write = change_visibility
+        with self.assertRaisesRegex(Problem, "暂停写入"):
+            self.commit(request)
+        self.assertTrue(self.groups.journal.exists())
+        self.groups.recover()
+        self.assertTrue(next(r for r in self.f.rows if r["id"] == "item-1")["hidden"])
+
+    def test_refusal_with_changed_bookmark_stops(self):
+        request = self.swap_request()
+
+        def change(kw):
+            next(r for r in self.f.rows if r["id"] == "item-2")["data"] = "/Updated"
+
+        attempts = self.reject_moves({"item-4"}, change)
+        with self.assertRaisesRegex(Problem, "暂停写入"):
+            self.commit(request)
+        self.assertEqual(attempts[-1], "item-4")
+        self.assertTrue(self.groups.journal.exists())
+        self.assertIn("/Updated", [r["data"] for r in self.f.rows])
+
+    def test_timeout_and_title_refusal_never_expand_to_favorites(self):
+        request = self.swap_request()
+        before = self.f("list")
+        header = before[4]["id"]
+        attempts = self.reject_moves({header})
+        with self.assertRaisesRegex(Problem, "分隔标题"):
+            self.commit(request)
+        self.assertEqual(attempts, [header])
+
+        def timeout(kw):
+            raise Problem("timeout")
+
+        attempts = self.reject_moves({"item-4"}, timeout)
+        with self.assertRaisesRegex(Problem, "timeout"):
+            self.commit(request)
+        self.assertEqual(
+            [x for x in attempts if x in {r["id"] for r in self.orig}], ["item-4"]
+        )
+        self.assertEqual(self.f.rows, before)
+
+    def test_system_rows_fixed_before_preview_and_during_replan(self):
+        self.f.rows[0]["pinned"] = True
+        request = self.swap_request()
+        before = self.f("list")
+        attempts = self.reject_moves({"item-4"})
+        with self.assertRaisesRegex(Problem, "系统入口"):
+            self.commit(request)
+        self.assertNotIn("item-1", attempts)
+        self.assertEqual(self.f.rows, before)
+        next(r for r in before if r["id"] == "item-5")["special"] = "system"
+        with self.assertRaisesRegex(Problem, "边栏已变化"):
+            self.groups.preview(before, request)
+        request["token"] = self.groups.view(before)["token"]
+        with self.assertRaisesRegex(Problem, "系统入口"):
+            self.groups.preview(before, request)
 
     def test_order_and_undo(self):
         self.setup_groups()

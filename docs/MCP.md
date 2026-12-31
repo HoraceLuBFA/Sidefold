@@ -38,6 +38,12 @@
 3. 调用 `preview_groups({draft})`。向用户展示组内数量、`create`、`retire`、`keep` 和 `respell`。用户确认后，向 `apply_groups` 传入原样的 `draft` 和 `confirm`，后者使用本次**预览结果**的 `token`。遇到变化时重新读取和预览。
 4. 调用 `favorites({})` 检查结果。撤销时向 `undo` 提交顶层 `rev` 和返回的 `undo.id`、`undo.version`。撤销后即使组名和顺序恢复原样，目录状态也可能已经变化。再次提交前请重新读取草稿并预览。
 
+普通收藏顺序变化时，`preview_groups` 还会返回 `movePlan`。展示首选方案预计移动的普通收藏数 `count`，按 `risks` 中的 `id`、`group`、`reason` 提示可能受限的项目。路径提示仅供预估。用户确认的是最终顺序，访达拒绝移动时，服务可在回读核对后改为移动另一侧的收藏。请一并展示成功响应中的 `warnings`。
+
+适合在访达直接拖排的单组换位还会提供 `movePlan.manual` 和包含标题 UUID 的目标序列 `movePlan.order`。手动调整后，重新读取 `groups` 和 `favorites` 核对顺序、分组数量及版本。若 `recoveryPending` 为真，先在面板完成恢复。
+
+1.1.1 沿用 1.1.0 的工具名、输入参数和权限开关。`movePlan` 是可选返回字段。升级后重新连接 MCP 并获取新的草稿和预览令牌。隐藏状态和系统入口也参与预览校验。
+
 `favorite_change` 需要最新的 `rev`。除新增外还需普通收藏的 `id` 和 `version`。新增与移动的 `header` 使用分组的访达 `id` 或 `@loose`。新增和改路径用 `path`，移动可以用 `before` 指定组内目标收藏的 `id`。保护开关使用布尔值 `enabled`。
 
 ### 自动识别来源

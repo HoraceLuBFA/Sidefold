@@ -13,7 +13,7 @@ from pathlib import Path
 
 from sidefold import editor as app
 from sidefold.groups import LOOSE
-from sidefold.storage import atomic, read
+from sidefold.storage import MoveRefused, SnapshotChanged, atomic, read
 
 
 def signature(rows):
@@ -121,6 +121,54 @@ def undo():
     return check()
 
 
+def exercise_refusal(initial):
+    """Inject one refusal on a disposable Mac. All other moves go to Finder."""
+    d = check()
+    original = signature(app.run("list"))
+    folder = app.ROOT.parent / "Items" / "Other sample"
+    folder.mkdir()
+    header = d["groups"]["items"][1]["id"]
+    d = app.dispatch("/add", dict(path=str(folder), header=header, rev=d["rev"]))
+    entry = next(r for r in d["rows"] if r["path"] == str(folder))
+    before = signature(app.run("list"))
+    # The list has at least two disposable titles and the new sample.
+    try:
+        app.run(
+            "move",
+            order=[],
+            id=entry["id"],
+            old=next(data for uid, data, _ in before if uid == entry["id"]),
+            after="",
+        )
+    except SnapshotChanged:
+        assert signature(app.run("list")) == before
+        print("PASS stale order rejected before native move", flush=True)
+    else:
+        raise AssertionError("Stale move accepted")
+    native = app.run
+    blocked = []
+
+    def restricted(op, **kwargs):
+        if op == "move" and kwargs["id"] == entry["id"]:
+            blocked.append(entry["id"])
+            raise MoveRefused("Injected refusal")
+        return native(op, **kwargs)
+
+    app.run = restricted
+    try:
+        change(draft(initial[::-1]))
+        assert blocked == [entry["id"]]
+        assert signature(app.run("list")) == before[:-4] + before[-2:] + before[-4:-2]
+        undo()
+        assert signature(app.run("list")) == before
+    finally:
+        app.run = native
+    undo()
+    assert signature(app.run("list")) == original
+    assert folder.is_dir()
+    print("PASS injected refusal, native alternate moves and undo", flush=True)
+
+
 def exercise():
     assert not app.ROOT.exists()
     app.initialize()
@@ -162,6 +210,8 @@ def exercise():
     undo()
     assert signature(app.run("list")) == before
     print("PASS divider placement and one-step undo", flush=True)
+    if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+        exercise_refusal(initial)
     d = change(
         draft([("B", "Sidefold Bravo"), ("A", "Sidefold Alpha")], "B", "{n}  {name}")
     )

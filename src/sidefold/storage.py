@@ -12,6 +12,14 @@ class Problem(Exception):
     """A user-correctable condition, safe to show in the local UI."""
 
 
+class MoveRefused(Problem):
+    """The native move itself returned an error. Verify the list before replanning."""
+
+
+class SnapshotChanged(Problem):
+    """A native precondition failed before the requested write."""
+
+
 def norm(text):
     return unicodedata.normalize("NFC", text)
 

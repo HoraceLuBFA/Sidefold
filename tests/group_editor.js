@@ -58,6 +58,7 @@ const data = {
 const ctx = vm.createContext({
   $,
   el,
+  document: { createTextNode: (text) => new E("text", text) },
   data,
   icon: () => new E("span"),
   btn,
@@ -87,3 +88,39 @@ for (const idx of [-1, 0, 1, 2]) {
   );
 }
 console.log("PASS restoring title positions and counts");
+ctx.openStudio();
+ctx.reviewMode("apply", "review", "/tmp", "apply");
+const swapped = [...data.rows.slice(3), ...data.rows.slice(0, 3)];
+ctx.previewMoves({
+  count: 2,
+  risks: [{ id: "f1", group: "A", reason: "外部卷" }],
+  manual: "将 A 拖到末尾",
+  order: swapped.map((row) => row.id),
+});
+const details = $("reviewDiff").children.map((x) => x.textContent).join(" ");
+assert.match(details, /2 条普通收藏/);
+assert.match(details, /A · entry · 外部卷/);
+assert.match(details, /将 A 拖到末尾/);
+$("studio").open = true;
+data.groups = { ...groups, token: "changed" };
+data.rows = swapped.map((r) => ({ ...r }));
+data.rows[1].version = "changed";
+ctx.updateStudioAccess();
+assert.equal($("studioApply").disabled, true);
+assert.match($("studioMsg").textContent, /重新核对/);
+data.rows = [...swapped].reverse();
+ctx.updateStudioAccess();
+assert.match($("studioMsg").textContent, /继续拖排/);
+data.groups.pending = true;
+ctx.updateStudioAccess();
+assert.match($("studioMsg").textContent, /暂停拖排/);
+data.groups.pending = false;
+data.rows = swapped;
+ctx.updateStudioAccess();
+assert.match($("studioMsg").textContent, /与预览一致/);
+data.groups = groups;
+data.rows = [...swapped.slice(-3), ...swapped.slice(0, -3)];
+ctx.updateStudioAccess();
+assert.match($("studioMsg").textContent, /回到原顺序/);
+assert.equal($("studioApply").disabled, true);
+console.log("PASS move risks, manual order and bookmark version checks");
