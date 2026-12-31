@@ -42,6 +42,12 @@
 
 适合在访达直接拖排的单组换位还会提供 `movePlan.manual` 和包含标题 UUID 的目标序列 `movePlan.order`。手动调整后，重新读取 `groups` 和 `favorites` 核对顺序、分组数量及版本。若 `recoveryPending` 为真，先在面板完成恢复。
 
+若两侧都受限，可选用 `movePlan.assisted` 分两步完成单组换位。沿用原有只读预览和写入工具。
+
+1. 展示 `guide` 和 `drag` 对应的有序收藏清单。保持标题原位，在访达按顺序将这些普通收藏拖到 `before` 对应的标题上方，`@end` 表示个人收藏末尾。这条路径和包含标题的 `manual` 是两种独立操作。
+2. 重新读取 `groups`。仅在状态正常且 `groups.draft.token` 与 `assisted.draft.token` 完全一致时，将 **原样的** `assisted.draft` 交给 `preview_groups`。有差异时请核对现场，保留原草稿中的校验值。
+3. 核对新预览含 `starts`、无 `movePlan`，各组数量符合预期。确认后向 `apply_groups` 传入这份标题草稿和新预览的令牌。核对最终 `movePlan.order`。此步的 `undo` 仅撤销标题调整，普通收藏留在访达拖排后的位置。
+
 1.1.1 沿用 1.1.0 的工具名、输入参数和权限开关。`movePlan` 是可选返回字段。升级后重新连接 MCP 并获取新的草稿和预览令牌。隐藏状态和系统入口也参与预览校验。
 
 `favorite_change` 需要最新的 `rev`。除新增外还需普通收藏的 `id` 和 `version`。新增与移动的 `header` 使用分组的访达 `id` 或 `@loose`。新增和改路径用 `path`，移动可以用 `before` 指定组内目标收藏的 `id`。保护开关使用布尔值 `enabled`。

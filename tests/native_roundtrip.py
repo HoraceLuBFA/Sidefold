@@ -163,6 +163,36 @@ def exercise_refusal(initial):
         assert signature(app.run("list")) == before
     finally:
         app.run = native
+    # The two disposable groups each have one member. Move just the first
+    # member to the end as Finder would, then let Sidefold align the title.
+    plan = app.dispatch("/groups/preview", draft(initial[::-1]))["movePlan"]
+    assist = plan["assisted"]
+    assert assist["drag"] == [before[-3][0]] and assist["before"] == "@end"
+    native(
+        "move",
+        order=[r[0] for r in before],
+        id=before[-3][0],
+        old=before[-3][1],
+        after=before[-1][0],
+    )
+    interim = before[:-3] + before[-2:] + before[-3:-2]
+    assert signature(native("list")) == interim
+    assert check()["groups"]["token"] == assist["draft"]["token"]
+    change(assist["draft"])
+    assert signature(native("list")) == before[:-4] + before[-2:] + before[-4:-2]
+    undo()
+    assert signature(native("list")) == interim
+    native(
+        "move",
+        order=[r[0] for r in interim],
+        id=before[-3][0],
+        old=before[-3][1],
+        after=before[-4][0],
+    )
+    assert signature(native("list")) == before
+    print(
+        "PASS native assisted title placement and rollback to interim order", flush=True
+    )
     undo()
     assert signature(app.run("list")) == original
     assert folder.is_dir()

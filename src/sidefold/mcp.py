@@ -84,7 +84,7 @@ def catalog(write, volumes):
     )
     add(
         "preview_groups",
-        "Validate a draft and return the file plan and preview token. Review movePlan when present: initial favorite move count, possible restrictions and manual Finder steps. A refused item may require moving other rows to reach the same layout. No mutation.",
+        "Validate a draft and return the file plan and preview token. Review movePlan when present: initial favorite move count, possible restrictions and manual Finder steps. A refused item may require moving other rows to reach the same layout. Optional assisted.draft is only for a fresh title-only preview after Finder drags, once groups.draft.token matches. No mutation.",
         {"draft": DRAFT},
         ["draft"],
     )

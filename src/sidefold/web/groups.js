@@ -47,6 +47,7 @@ function updateStudioAccess() {
     );
   }
   if (!studio.open || !draft || panelBusy) return;
+  $("finishTitles").hidden = true;
   if (g.pending && studioMode === "apply") {
     $("studioApply").disabled = true;
     message("请暂停拖排，关闭窗口后重新打开分组管理，核对恢复记录。");
@@ -65,6 +66,17 @@ function updateStudioAccess() {
   draft.checkingOrder = true;
   const expected = draft.expected;
   const byId = new Map(expected.map((r) => [r.id, r]));
+  const present = new Set(data.rows.map((r) => r.id));
+  const missing = expected.find((r) => !present.has(r.id));
+  if (missing) {
+    message(
+      "请暂停拖排。原收藏“" +
+        missing.name +
+        "”已离开列表或标识已变化。请核对原路径和当前列表，再重新预览。" +
+        (missing.path ? " 原路径为 " + missing.path : ""),
+    );
+    return;
+  }
   if (
     g.issues.length ||
     data.rows.length !== expected.length ||
@@ -82,6 +94,11 @@ function updateStudioAccess() {
     message("收藏内容或显示状态已变化，请关闭窗口重新核对。");
     return;
   }
+  if (draft.assisted && draft.assisted.token === g.token) {
+    $("finishTitles").hidden = false;
+    message("普通收藏已按目标顺序排列。请检查标题位置，再确认只移动标题。");
+    return;
+  }
   message(
     data.rows.every((row, i) => row.id === expected[i].id)
       ? "已核对访达，标题、收藏顺序和书签版本与预览一致。可以关闭窗口。"
@@ -95,6 +112,7 @@ function flipBusy(on) {
   panelBusy = on;
   for (const x of [
     "closeStudio",
+    "finishTitles",
     "studioBack",
     "studioApply",
     "saveTemplate",
@@ -428,6 +446,8 @@ function destinations() {
 function editDraft() {
   reviewed = null;
   draft.expected = null;
+  draft.assisted = null;
+  $("finishTitles").hidden = true;
   draft.checkingOrder = false;
   studioMode = "draft";
   message();
@@ -464,6 +484,7 @@ function reviewMode(mode, title, root, button) {
   $("workspace").hidden = true;
   $("transfer").hidden = true;
   $("review").hidden = false;
+  $("finishTitles").hidden = true;
   $("studioApply").hidden = false;
   $("studioApply").textContent = button;
   $("studioBack").textContent = mode === "undo" ? "取消" : "返回修改";
@@ -489,14 +510,58 @@ function previewMoves(plan) {
     for (const r of plan.risks)
       detail([r.group, rows.get(r.id)?.name, r.reason].join(" · "));
   }
-  if (plan.manual) {
+  if (!plan.manual) return;
+  draft.expected = plan.order.map((id) => rows.get(id));
+  if (plan.assisted) {
+    const { guide, drag, draft: followup } = plan.assisted;
+    draft.assisted = followup;
+    detail("遇到两侧受限，可保留此窗口，分两步换位。");
+    detail(guide);
+    detail(drag.map((id) => rows.get(id).name).join(" → "));
     detail(
-      "也可按以下步骤手动调整。仅拖动侧边栏中的收藏，保留此预览可自动核对顺序。",
+      "回到此处检查标题位置。Sidefold 撤销仅恢复标题，访达拖排的收藏保留新顺序。",
     );
+  } else {
     detail(plan.manual);
-    draft.expected = plan.order.map((id) => rows.get(id));
   }
 }
+// Always request another read-only preview. The original apply token is stale.
+$("finishTitles").onclick = async () => {
+  if (panelBusy || !draft?.assisted || $("finishTitles").hidden) return;
+  const body = draft.assisted;
+  flipBusy(true);
+  reviewed = null;
+  try {
+    const r = await api("groups/preview", body);
+    if (
+      data.groups.pending ||
+      data.groups.token !== body.token ||
+      r.movePlan ||
+      !r.starts ||
+      r.create.length ||
+      r.retire.length ||
+      !body.items.every((item) => r.starts[item.key] === body.starts[item.key])
+    )
+      throw Error("标题计划已变化，请关闭窗口重新核对。");
+    draft.token = body.token;
+    draft.finishing = true;
+    draft.assisted = null;
+    draft.expected = null;
+    reviewed = { ...body, confirm: r.token };
+    reviewMode("apply", "仅调整分隔标题", r.root, "确认只移动标题");
+    $("studioBack").textContent = "取消";
+    detail(
+      "保留访达当前的普通收藏顺序。撤销本次操作只会将标题放回拖排后的位置。",
+    );
+    previewRows(r);
+  } catch (e) {
+    $("finishTitles").hidden = true;
+    message(e.message);
+  } finally {
+    flipBusy(false);
+    if (!reviewed) $("studioApply").disabled = true;
+  }
+};
 function reviewRepair(pending) {
   reviewMode(
     pending ? "recover" : "repair",
@@ -774,7 +839,7 @@ async function performLayout() {
 }
 $("studioApply").onclick = performLayout;
 $("studioBack").onclick = () => {
-  if (["draft", "undo"].includes(studioMode)) studio.close();
+  if (draft?.finishing || ["draft", "undo"].includes(studioMode)) studio.close();
   else editDraft();
 };
 $("closeStudio").onclick = () => studio.close();

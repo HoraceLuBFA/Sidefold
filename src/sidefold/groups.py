@@ -240,7 +240,7 @@ def keep_favorites(order, target, regular, fixed, risks):
     return stable_subset(a, b, fixed, risks)
 
 
-def group_drag_hint(state, desired, raw):
+def group_drag_plan(state, desired, raw):
     """Describe a single whole-group drag only when it reproduces the entire layout."""
     old = split_order(state["order"])
     new = split_order(desired["order"])
@@ -249,22 +249,55 @@ def group_drag_hint(state, desired, raw):
         or paths(state["config"]) != paths(desired["config"])
         or state["config"]["pattern"] != desired["config"]["pattern"]
     ):
-        return ""
+        return dict(manual="")
     hidden = {r["id"] for r in raw if r.get("hidden")}
     fixed = fixed_rows(raw) | hidden
     titles = {g["key"]: g["file"] for g in state["config"]["groups"]}
     if any(g["id"] in hidden for g in state["config"]["groups"]):
-        return ""
+        return dict(manual="")
+    ids = {g["key"]: g["id"] for g in state["config"]["groups"]}
     a, b = list(old)[1:], list(new)[1:]
     for key in sorted(a, key=lambda k: len(old[k])):
-        if fixed.intersection(old[key]):
+        if not old[key] or fixed.intersection(old[key]):
             continue
         if [k for k in a if k != key] != [k for k in b if k != key]:
             continue
         i = b.index(key) + 1
         dest = f"“{titles[b[i]]}”上方" if i < len(b) else "个人收藏末尾"
-        return f"在访达侧边栏，先把“{titles[key]}”拖到{dest}，再按原顺序将组内 {len(old[key])} 条收藏逐一拖到{dest}。完成后刷新核对。"
-    return ""
+        # A second path keeps every title in place during the Finder drags.
+        # Bind the follow-up preview to precisely that intermediate snapshot.
+        drag = old[key]
+        moving = set(drag)
+        interim = [k for k in state["order"] if k not in moving]
+        anchor = b[i] if i < len(b) else None
+        pos = interim.index(anchor) if anchor else len(interim)
+        interim[pos:pos] = drag
+        starts = {}
+        first = "@end"
+        for uid in reversed(desired["order"]):
+            if uid in ids:
+                starts[uid] = first
+            else:
+                first = uid
+        cfg = desired["config"]
+        followup = dict(
+            token=fingerprint(dict(state, order=interim)),
+            root=cfg["root"],
+            pattern=cfg["pattern"],
+            items=[dict(key=g["key"], name=g["name"]) for g in cfg["groups"]],
+            starts=starts,
+        )
+        return dict(
+            manual=f"在访达侧边栏，先把“{titles[key]}”拖到{dest}，再按原顺序将组内 {len(drag)} 条收藏逐一拖到{dest}。完成后刷新核对。",
+            order=[ids.get(k, k) for k in desired["order"]],
+            assisted=dict(
+                drag=drag,
+                before=ids.get(anchor, "@end"),
+                guide=f"保留所有标题原位。在访达侧边栏，按原顺序将“{titles[key]}”下的 {len(drag)} 条收藏逐一拖到{dest}。在行间插入线出现时松手。",
+                draft=followup,
+            ),
+        )
+    return dict(manual="")
 
 
 def split_order(order):
@@ -393,6 +426,9 @@ class Groups:
             # Bind review to visibility and system status without changing
             # logical equality for pre-existing undo records.
             flags=fingerprint(row_flags(raw)),
+            titleVersions=fingerprint(
+                {r["id"]: digest(r["data"]) for r in raw if r["id"] in map_id}
+            ),
             order=[map_id.get(r["id"], r["id"]) for r in raw],
             versions={r["id"]: digest(r["data"]) for r in raw if r["id"] not in map_id},
         )
@@ -654,11 +690,8 @@ class Groups:
                     for uid in after[g["key"]]
                     if uid in risks and uid not in keep
                 ],
-                manual=group_drag_hint(state, desired, raw),
+                **group_drag_plan(state, desired, raw),
             )
-            if audit["movePlan"]["manual"]:
-                ids = {g["key"]: g["id"] for g in cfg["groups"]}
-                audit["movePlan"]["order"] = [ids.get(k, k) for k in order]
         preview = dict(
             items=[
                 dict(name=g["name"], file=g["file"], count=len(after[g["key"]]))
@@ -1066,10 +1099,21 @@ class Groups:
                     refused.append(uid)
                     if not same_relative_order(order, target, fixed):
                         names = self._blocked_labels(state, refused, data)
-                        hint = (
-                            group_drag_hint(state, desired, raw)
-                            or "请在访达侧边栏手动调整收藏，或选择只移动标题。"
-                        )
+                        assist = group_drag_plan(state, desired, raw)
+                        if (
+                            "assisted" in assist
+                            and not recovering
+                            and tx.get("applying")
+                        ):
+                            hint = (
+                                assist["assisted"]["guide"]
+                                + "随后回到预览检查标题位置。"
+                            )
+                        else:
+                            hint = (
+                                assist["manual"]
+                                or "请在访达侧边栏手动调整收藏，或选择只移动标题。"
+                            )
                         raise Problem(
                             f"{exc}受限项为{names}。此次换位需要改变受限收藏或系统入口之间的顺序。{hint}"
                         ) from exc
@@ -1165,6 +1209,7 @@ class Groups:
             inserted={},
             stack=stack,
             restoreMarks=marks,
+            applying=mode == "apply",
             repairKeys=[
                 i["key"]
                 for i in self.inspect(raw, state["config"])

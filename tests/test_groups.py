@@ -233,7 +233,7 @@ class Cases(unittest.TestCase):
             "OSStatus -54",
             "Alpha / Item 0",
             "Beta / Item 4",
-            plan["manual"],
+            plan["assisted"]["guide"],
         ):
             self.assertIn(part, str(caught.exception))
         self.assertNotIn("/Volumes", str(caught.exception))
@@ -242,6 +242,81 @@ class Cases(unittest.TestCase):
         self.assertEqual(self.f.rows, before)
         self.assertEqual(read(self.groups.history), history)
         self.assertFalse(self.groups.journal.exists())
+
+    def test_assisted_swap_after_both_sides_refuse_moves(self):
+        q = self.swap_request()
+        plan = self.groups.preview(self.f.rows, q)
+        moves = plan["movePlan"]
+        assist = moves["assisted"]
+        self.assertEqual(assist["drag"], ["item-4", "item-5"])
+        self.assertEqual(assist["before"], self.f.rows[0]["id"])
+        next_draft = assist["draft"]
+        blocked = {r["id"] for r in self.orig}
+        attempts = self.reject_moves(blocked)
+        with self.assertRaisesRegex(Problem, "已恢复原布局"):
+            self.commit(q)
+        attempts.clear()
+        for uid in assist["drag"]:
+            with self.assertRaisesRegex(Problem, "边栏已变化"):
+                self.groups.preview(self.f.rows, next_draft)
+            row = next(r for r in self.f.rows if r["id"] == uid)
+            self.f.rows.remove(row)
+            self.f.rows.insert(
+                self.f.rows.index(
+                    next(r for r in self.f.rows if r["id"] == assist["before"])
+                ),
+                row,
+            )
+        interim = self.f("list")
+        self.assertEqual(self.groups.view(interim)["token"], next_draft["token"])
+        reviewed = self.groups.preview(interim, next_draft)
+        self.assertNotIn("movePlan", reviewed)
+        self.assertEqual(reviewed["items"], plan["items"])
+        with self.assertRaises(Problem):
+            self.groups.apply(interim, dict(next_draft, confirm=plan["token"]))
+        self.commit(next_draft)
+        self.assertEqual([r["id"] for r in self.f.rows], moves["order"])
+        self.undo()
+        self.assertEqual(self.f.rows, interim)
+        self.assertTrue(attempts and blocked.isdisjoint(attempts))
+        self.check_regular()
+
+    def test_assisted_downward_move_binds_versions_flags_and_empty_groups(self):
+        groups = [("a", "Alpha"), ("b", "Beta"), ("c", "Empty")]
+        self.commit(
+            self.request(groups, starts={"@a": "item-1", "@b": "item-2", "@c": "@end"})
+        )
+        q = self.request([groups[1], groups[2], groups[0]])
+        plan = self.groups.preview(self.f.rows, q)["movePlan"]
+        assist = plan["assisted"]
+        self.assertEqual(assist["before"], "@end")
+        self.assertEqual(assist["drag"], ["item-1"])
+        self.f.rows.append(self.f.rows.pop(1))
+        d = assist["draft"]
+        self.assertEqual(d["starts"], {"@b": "item-2", "@c": "item-1", "@a": "item-1"})
+        for i, changes in [
+            (0, dict(data="/changed")),
+            (-1, dict(data="/changed")),
+            (-1, dict(hidden=True)),
+            (-1, dict(special="system")),
+            (-1, dict(id="replacement")),
+        ]:
+            altered = self.f("list")
+            altered[i].update(changes)
+            with self.assertRaisesRegex(Problem, "边栏已变化"):
+                self.groups.preview(altered, d)
+        self.commit(d)
+        self.assertEqual([r["id"] for r in self.f.rows], plan["order"])
+
+    def test_no_assist_for_hidden_members_or_renamed_titles(self):
+        self.f.rows[0]["hidden"] = True
+        self.f.rows[-1]["hidden"] = True
+        q = self.swap_request()
+        self.assertNotIn("assisted", self.groups.preview(self.f.rows, q)["movePlan"])
+        for row in self.f.rows:
+            row["hidden"] = False
+        q = self.request([("b", "Renamed"), ("a", "Alpha")])
+        self.assertNotIn("assisted", self.groups.preview(self.f.rows, q)["movePlan"])
 
     def test_refusal_with_concurrent_move_preserves_user_order(self):
         request = self.swap_request()

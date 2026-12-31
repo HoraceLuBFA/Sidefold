@@ -124,3 +124,50 @@ ctx.updateStudioAccess();
 assert.match($("studioMsg").textContent, /回到原顺序/);
 assert.equal($("studioApply").disabled, true);
 console.log("PASS move risks, manual order and bookmark version checks");
+
+async function checkAssistedPreview() {
+  const body = {
+    token: "interim",
+    items: groups.items.slice(1).concat(groups.items[0]),
+    starts: { "@B": "f3", "@C": "f5", "@A": "f1" },
+  };
+  ctx.previewMoves({
+    count: 2,
+    risks: [],
+    manual: "标题和收藏",
+    order: swapped.map((row) => row.id),
+    assisted: { draft: body, guide: "只拖收藏", drag: ["f1", "f2"] },
+  });
+  data.groups = { ...groups, token: "partial" };
+  data.rows = [data.rows[0], ...swapped.slice(0, -3), ...swapped.slice(-2)];
+  const last = data.rows.pop();
+  ctx.updateStudioAccess();
+  assert.match($("studioMsg").textContent, /请暂停拖排/);
+  assert.equal($("finishTitles").hidden, true);
+  data.rows.push(last);
+  ctx.updateStudioAccess();
+  assert.equal($("finishTitles").hidden, true);
+  data.groups.token = body.token;
+  ctx.updateStudioAccess();
+  assert.equal($("finishTitles").hidden, false);
+  assert.equal($("studioApply").disabled, true);
+  const calls = [];
+  ctx.api = async (op, payload) => {
+    calls.push(op);
+    assert.deepEqual(payload, body);
+    return { ...body, token: "reviewed", create: [], retire: [] };
+  };
+  await $("finishTitles").onclick();
+  assert.deepEqual(calls, ["groups/preview"]);
+  assert.equal($("finishTitles").hidden, true);
+  assert.equal($("studioApply").textContent, "确认只移动标题");
+  assert.equal($("studioApply").disabled, false);
+  data.groups.token = "newer";
+  ctx.updateStudioAccess();
+  assert.equal($("studioApply").disabled, true);
+  console.log("PASS assisted review, missing rows and stale confirmation");
+}
+checkAssistedPreview().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});
