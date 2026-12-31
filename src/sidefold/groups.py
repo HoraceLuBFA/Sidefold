@@ -748,15 +748,17 @@ class Groups:
             raise Problem("存在重复的收藏标识。")
         data = {r["id"]: r["data"] for r in raw}
         inflight = transaction.get("inserting")
+        extra = set(order).difference(inflight["order"]) if inflight else set()
         if (
             inflight
             and undoing
-            and order
-            and order[:-1] == inflight["order"]
-            and digest(data[order[-1]]) == inflight["version"]
+            and len(extra) == 1
+            and [uid for uid in order if uid not in extra] == inflight["order"]
+            and digest(data[next(iter(extra))]) == inflight["version"]
         ):
-            ids[order[-1]] = inflight["key"]
-            transaction["inserted"][order[-1]] = inflight["key"]
+            uid = extra.pop()
+            ids[uid] = inflight["key"]
+            transaction["inserted"][uid] = inflight["key"]
             transaction.pop("inserting", None)
             atomic(self.journal, transaction)
         if any(k not in data or digest(data[k]) != v for k, v in regular.items()):
@@ -808,7 +810,19 @@ class Groups:
                     transaction["inserted"][uid] = key
                     transaction.pop("inserting", None)
                     atomic(self.journal, transaction)
-                    order.append(uid)
+                    # A fresh Finder can insert before its last default favorite.
+                    # Only accept displacement of this one newly created item.
+                    check = self.run("list")
+                    placed = [row["id"] for row in check]
+                    if (
+                        placed.count(uid) != 1
+                        or [k for k in placed if k != uid] != order
+                    ):
+                        raise Problem("插入标题时其他收藏也发生了变化。")
+                    mark = check[placed.index(uid)]["data"]
+                    if self.target(mark) != norm(str(path)):
+                        raise Problem("新增标题的书签路径有变化。")
+                    order = placed
                     actual[key] = uid
                 data[uid] = mark
             entry["id"] = uid
@@ -824,6 +838,10 @@ class Groups:
         if [k for k in order if k in pinned] != [k for k in target if k in pinned]:
             raise Problem("请保持访达系统入口之间的相对顺序。")
         if order != target:
+            if [k for k in order if k in regular] == [
+                k for k in target if k in regular
+            ]:
+                pinned.update(regular)
             keep = stable_subset(order, target, pinned)
             previous = ""
             for uid in target:

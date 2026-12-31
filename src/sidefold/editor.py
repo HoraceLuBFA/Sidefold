@@ -940,7 +940,22 @@ def structural(q, op):
             stack.append(dict(op="add", id=key, after=version(hit)))
         store(stack)
         protect(key, enabled)
-        if [r["id"] for r in check] != order[:index] + [key] + order[index:]:
+        expected = order[:index] + [key] + order[index:]
+        placed = [r["id"] for r in check]
+        if (
+            placed != expected
+            and placed.count(key) == 1
+            and [k for k in placed if k != key] == order
+        ):
+            run(
+                "move",
+                id=key,
+                old=hit["data"],
+                order=placed,
+                after=order[index - 1] if index else "",
+            )
+            check = run("list")
+        if [r["id"] for r in check] != expected:
             raise Problem("已添加收藏，访达顺序也发生了变化。请刷新核对位置。")
     elif op == "remove":
         key = q.get("id")

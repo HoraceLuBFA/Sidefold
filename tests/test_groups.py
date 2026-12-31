@@ -15,6 +15,7 @@ class FakeFinder:
         self.calls = []
         self.fail = None
         self.on_write = None
+        self.before_last = False
 
     def make_row(self, path):
         self.num += 1
@@ -40,7 +41,10 @@ class FakeFinder:
             raise Problem("order changed")
         if op == "insert":
             r = self.make_row(q["data"])
-            self.rows.insert(q["index"], r)
+            pos = q["index"]
+            if self.before_last and pos == len(self.rows) and pos:
+                pos -= 1
+            self.rows.insert(pos, r)
             return r
         idx = ids.index(q["id"])
         r = self.rows[idx]
@@ -277,6 +281,16 @@ class Cases(unittest.TestCase):
         with self.assertRaises(Problem):
             self.setup_groups()
         self.assertFalse(self.f.calls)
+
+    def test_fresh_account_inserts_before_final_default(self):
+        self.f.before_last = True
+        self.f.rows[-1]["special"] = "pinned"
+        expected = self.f("list")
+        self.commit(self.request([("a", "A"), ("b", "B")]))
+        self.assertEqual(self.f.rows[:5], expected)
+        self.assertEqual(self.groups.view(self.f.rows)["loose"], 5)
+        self.undo()
+        self.assertEqual(self.f.rows, expected)
 
     def test_empty_finder(self):
         self.f.rows = []
