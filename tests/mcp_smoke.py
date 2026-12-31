@@ -124,6 +124,7 @@ async def run(test):
         assert "movePlan" not in check and check["items"] == plan["items"]
         await invoke("apply_groups", draft=followup, confirm=check["token"])
         placed = await invoke("favorites")
+        assert placed["undo"]["titlesOnly"] is True
         assert [r["group"] for r in placed["items"]] == ["Other"] * 5 + ["Studio"] * 3
         await invoke(
             "undo",

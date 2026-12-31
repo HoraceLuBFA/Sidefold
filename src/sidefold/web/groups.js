@@ -58,7 +58,7 @@ function updateStudioAccess() {
       message("访达已回到原顺序，请返回编辑后重新检查。");
     return;
   }
-  if (studioMode === "apply") $("studioApply").disabled = true;
+  if (["apply", "recover"].includes(studioMode)) $("studioApply").disabled = true;
   if (studioMode !== "apply" || !draft.expected) {
     message("访达已变化，请关闭后重新载入分组。");
     return;
@@ -69,10 +69,15 @@ function updateStudioAccess() {
   const present = new Set(data.rows.map((r) => r.id));
   const missing = expected.find((r) => !present.has(r.id));
   if (missing) {
+    const readded = missing.path && data.rows.some(
+      (r) => !byId.has(r.id) && r.path === missing.path,
+    );
     message(
       "请暂停拖排。原收藏“" +
         missing.name +
-        "”已离开列表或标识已变化。请核对原路径和当前列表，再重新预览。" +
+        (readded
+          ? "”的原路径已有新标识。请核对来源后重新预览，避免重复添加。"
+          : "”已离开列表。确认误移除后，在访达选中原目录，选择“文件”中的“添加到边栏”，再重新预览。") +
         (missing.path ? " 原路径为 " + missing.path : ""),
     );
     return;
@@ -92,6 +97,10 @@ function updateStudioAccess() {
     })
   ) {
     message("收藏内容或显示状态已变化，请关闭窗口重新核对。");
+    return;
+  }
+  if (draft.finishing) {
+    message("标题确认期间边栏已变化，请关闭窗口重新核对。");
     return;
   }
   if (draft.assisted && draft.assisted.token === g.token) {
@@ -498,6 +507,29 @@ function reviewMode(mode, title, root, button) {
 function detail(text) {
   $("reviewDiff").append(el("div", "", text));
 }
+async function checkAccess(row) {
+  if (panelBusy || data.groups.pending || draft.token !== data.groups.token)
+    return message("请重新载入分组。");
+  if (!confirm("只读打开以下共享目录以检查访问权限，随后立即关闭。macOS 可能请求网络卷访问权限。\n\n" + row.path))
+    return;
+  const disabled = $("studioApply").disabled;
+  flipBusy(true);
+  message("正在检查目录访问，请留意 macOS 提示。");
+  try {
+    const result = await api("groups/access", {
+      id: row.id, version: row.version, share: row.share,
+      token: draft.token, confirm: true,
+    });
+    if (!result.readable) throw Error("请核对共享目录及系统权限。");
+    message("目录可读取。请返回修改并重新检查换位。若访达仍拒绝移动，请使用分步换位。");
+  } catch (e) {
+    message(e.message);
+  } finally {
+    flipBusy(false);
+    $("studioApply").disabled = disabled;
+    updateStudioAccess();
+  }
+}
 function previewMoves(plan) {
   detail(
     "预计移动 " +
@@ -512,12 +544,27 @@ function previewMoves(plan) {
   }
   if (!plan.manual) return;
   draft.expected = plan.order.map((id) => rows.get(id));
+  const shared = new Map();
+  draft.expected.forEach((r, i) => {
+    if (!data.demo && r.share && r.status === "已挂载" && r.id !== draft.rows[i].id && !shared.has(r.share))
+      shared.set(r.share, r);
+  });
+  if (shared.size) {
+    const checks = el("details", "accessChecks");
+    checks.append(el("summary", "", "检查网络卷访问权限（可选）"));
+    for (const row of shared.values())
+      checks.append(btn("检查 " + row.path, () => checkAccess(row)));
+    $("reviewDiff").append(checks);
+  }
   if (plan.assisted) {
     const { guide, drag, draft: followup } = plan.assisted;
     draft.assisted = followup;
     detail("遇到两侧受限，可保留此窗口，分两步换位。");
     detail(guide);
-    detail(drag.map((id) => rows.get(id).name).join(" → "));
+    detail(drag.map((id) => {
+      const row = rows.get(id);
+      return row.duplicate && row.path ? row.path : row.name;
+    }).join(" → "));
     detail(
       "回到此处检查标题位置。Sidefold 撤销仅恢复标题，访达拖排的收藏保留新顺序。",
     );
@@ -540,13 +587,20 @@ $("finishTitles").onclick = async () => {
       !r.starts ||
       r.create.length ||
       r.retire.length ||
+      Object.keys(r.respell || {}).length ||
+      r.removed?.length ||
+      r.renamed || r.added ||
+      r.root !== body.root ||
+      r.items.length !== body.items.length ||
+      r.items.some((item, i) => item.name !== body.items[i].name ||
+        item.count !== draft.original.items.find((x) => x.key === body.items[i].key)?.count) ||
       !body.items.every((item) => r.starts[item.key] === body.starts[item.key])
     )
       throw Error("标题计划已变化，请关闭窗口重新核对。");
     draft.token = body.token;
     draft.finishing = true;
     draft.assisted = null;
-    draft.expected = null;
+    draft.checkingOrder = false;
     reviewed = { ...body, confirm: r.token };
     reviewMode("apply", "仅调整分隔标题", r.root, "确认只移动标题");
     $("studioBack").textContent = "取消";
@@ -571,7 +625,7 @@ function reviewRepair(pending) {
   );
   detail(
     pending
-      ? "若普通收藏已在访达重新排序，恢复时将保留新顺序，按原位置放回分隔标题。请核对各组归属。"
+      ? "恢复时保留外部调整的普通收藏顺序，按原位置放回标题。纯排序期间误移除后重新添加的收藏，核对来源与原路径一致后将保留当前排列，请重新预览。"
       : "仅恢复已登记的空目录和标题，保留普通收藏。检测到同名冲突时会暂停。",
   );
 }
@@ -583,7 +637,10 @@ function undoGroups() {
   $("studioTitle").textContent = "撤销分组调整";
   $("studioIntro").textContent = "将恢复之前的组名、顺序、样式和收藏归属。";
   reviewMode("undo", "恢复前一次布局", u.root, "确认撤销");
-  if (u.metadataOnly) {
+  if (u.titlesOnly) {
+    $("studioIntro").textContent = "仅还原分隔标题的位置。保留在访达手动拖排后的普通收藏顺序。";
+    detail("标题将回到上次确认前的位置，请核对恢复后的收藏归属。");
+  } else if (u.metadataOnly) {
     $("studioIntro").textContent = "将解除首次设置时的关联。";
     $("reviewRoot").textContent = data.groups.root;
     detail("保留已有的空文件夹、访达标题和普通收藏。下次打开时可以重新关联。");

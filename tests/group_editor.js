@@ -141,9 +141,14 @@ async function checkAssistedPreview() {
   data.groups = { ...groups, token: "partial" };
   data.rows = [data.rows[0], ...swapped.slice(0, -3), ...swapped.slice(-2)];
   const last = data.rows.pop();
+  last.path = "/Volumes/Demo/Sample";
   ctx.updateStudioAccess();
   assert.match($("studioMsg").textContent, /请暂停拖排/);
   assert.equal($("finishTitles").hidden, true);
+  data.rows.push({ ...last, id: "replaced" });
+  ctx.updateStudioAccess();
+  assert.match($("studioMsg").textContent, /新标识/);
+  data.rows.pop();
   data.rows.push(last);
   ctx.updateStudioAccess();
   assert.equal($("finishTitles").hidden, true);
@@ -152,6 +157,12 @@ async function checkAssistedPreview() {
   assert.equal($("finishTitles").hidden, false);
   assert.equal($("studioApply").disabled, true);
   const calls = [];
+  ctx.api = async () => ({ ...body, token: "invalid", create: [], retire: [],
+    items: body.items.map((item) => ({ ...item, count: 0 })) });
+  await $("finishTitles").onclick();
+  assert.equal($("studioApply").disabled, true);
+  assert.match($("studioMsg").textContent, /计划已变化/);
+  ctx.updateStudioAccess();
   ctx.api = async (op, payload) => {
     calls.push(op);
     assert.deepEqual(payload, body);
@@ -163,9 +174,32 @@ async function checkAssistedPreview() {
   assert.equal($("studioApply").textContent, "确认只移动标题");
   assert.equal($("studioApply").disabled, false);
   data.groups.token = "newer";
+  data.rows.pop();
   ctx.updateStudioAccess();
   assert.equal($("studioApply").disabled, true);
+  assert.match($("studioMsg").textContent, /请暂停拖排/);
   console.log("PASS assisted review, missing rows and stale confirmation");
+  const selected = { id: "sample", path: "/Volumes/Media/Sample", share: "demo", version: "v" };
+  data.groups = groups;
+  ctx.confirm = () => false;
+  ctx.api = async () => { throw Error("unexpected call"); };
+  ctx.editDraft();
+  data.groups = { ...groups, token: "interim" };
+  await ctx.checkAccess(selected);
+  ctx.confirm = () => true;
+  let access = 0;
+  ctx.api = async (op, request) => {
+    access++;
+    assert.equal(op, "groups/access");
+    assert.equal(request.id, selected.id);
+    assert.equal(request.confirm, true);
+    assert.equal(request.path, undefined);
+    return { readable: true };
+  };
+  await ctx.checkAccess(selected);
+  assert.equal(access, 1);
+  assert.match($("studioMsg").textContent, /目录可读取/);
+  console.log("PASS explicit access check sends only the selected bookmark reference");
 }
 checkAssistedPreview().catch((e) => {
   console.error(e);

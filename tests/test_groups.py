@@ -308,6 +308,61 @@ class Cases(unittest.TestCase):
         self.commit(d)
         self.assertEqual([r["id"] for r in self.f.rows], plan["order"])
 
+    def title_stage(self):
+        q = self.swap_request()
+        assist = self.groups.preview(self.f.rows, q)["movePlan"]["assisted"]
+        self.f.rows[:] = self.f.rows[-2:] + self.f.rows[:-2]
+        self.groups.target = lambda value: value.split("#")[0]
+        return assist["draft"]
+
+    def test_title_stage_concurrent_same_path_bookmark_change(self):
+        q = self.title_stage()
+        old = self.f("list")
+        title = self.f.rows[2]
+        before = title["data"]
+        base = self.f
+
+        def replace_after_move(op, **kw):
+            result = base(op, **kw)
+            if op == "move":
+                title["data"] = before + "#fresh"
+                self.groups.run = base
+            return result
+
+        self.groups.run = replace_after_move
+        with self.assertRaisesRegex(Problem, "暂停写入"):
+            self.commit(q)
+        self.groups.recover()
+        old[2]["data"] += "#fresh"
+        self.assertEqual(self.f.rows, old)
+
+    def test_title_only_undo_requires_original_title_bookmarks(self):
+        self.commit(self.title_stage())
+        record = read(self.groups.history)[-1]
+        self.assertTrue(self.groups.undoable(self.f.rows, record))
+        self.f.rows[0]["data"] += "#fresh"
+        self.assertFalse(self.groups.undoable(self.f.rows, record))
+
+    def test_title_recovery_rechecks_review_and_readded_ids(self):
+        q = self.title_stage()
+        self.f.on_write = lambda: self.f.rows.pop(0)
+        with self.assertRaisesRegex(Problem, "暂停写入"):
+            self.commit(q)
+        token = self.groups.view(self.f.rows)["token"]
+        with self.assertRaises(Problem):
+            self.groups.recover(reviewed=token)
+        self.f.rows.insert(0, self.f.make_row(self.orig[3]["data"]))
+        before = self.f("list")
+        with self.assertRaisesRegex(Problem, "变化"):
+            self.groups.recover(reviewed=token)
+        self.f.rows[0]["data"] = "/Different/Item 3"
+        with self.assertRaisesRegex(Problem, "原路径"):
+            self.groups.recover(reviewed=self.groups.view(self.f.rows)["token"])
+        self.f.rows = copy.deepcopy(before)
+        self.groups.recover(reviewed=self.groups.view(before)["token"])
+        self.assertEqual(self.f.rows, before)
+        self.assertFalse(self.groups.journal.exists())
+
     def test_no_assist_for_hidden_members_or_renamed_titles(self):
         self.f.rows[0]["hidden"] = True
         self.f.rows[-1]["hidden"] = True

@@ -1,5 +1,8 @@
 #import <CoreServices/CoreServices.h>
 #import <Foundation/Foundation.h>
+#include <fcntl.h>
+#include <sys/mount.h>
+#include <unistd.h>
 @interface NSObject (FavoriteAPI)
 - (BOOL)updateItem:(id)obj error:(NSError **)error;
 - (instancetype)initWithBookmarkData:(NSData *)data;
@@ -29,6 +32,43 @@ static void output(id obj) {
     fail(@"读取收藏失败");
   [[NSFileHandle fileHandleWithStandardOutput] writeData:buf];
 }
+// Same executable and launch chain as ItemMove. No bookmark resolution,
+// directory enumeration, data reads or writes. Never run this while polling.
+static void checkAccess(NSString *path) {
+  if (![path isKindOfClass:NSString.class] || ![path hasPrefix:@"/Volumes/"] ||
+      [path rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].length)
+    fail(@"请核对共享路径。");
+  for (NSString *part in [[path substringFromIndex:9] componentsSeparatedByString:@"/"])
+    if (!part.length || [part isEqual:@"."] || [part isEqual:@".."])
+      fail(@"请核对共享路径。");
+  struct statfs *mounts = NULL;
+  int count = getmntinfo(&mounts, MNT_NOWAIT);
+  for (int i = 0; i < count; ++i) {
+    struct statfs source = mounts[i];
+    if (strcmp(source.f_fstypename, "smbfs") && strcmp(source.f_fstypename, "webdav"))
+      continue;
+    NSString *root = [NSString stringWithUTF8String:source.f_mntonname];
+    if (!root || root.pathComponents.count != 3 ||
+        (![path isEqual:root] && ![path hasPrefix:[root stringByAppendingString:@"/"]]))
+      continue;
+    int fd = open(path.fileSystemRepresentation,
+                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) {
+      if (errno == EPERM || errno == EACCES)
+        fail(@"读取被拒绝。请核对系统设置中的“文件与文件夹”及共享账户权限。");
+      fail(@"目录暂时不可访问，请核对路径、符号链接和挂载状态。");
+    }
+    struct statfs actual;
+    BOOL same = fstatfs(fd, &actual) == 0 &&
+                !memcmp(&source.f_fsid, &actual.f_fsid, sizeof(fsid_t));
+    close(fd);
+    if (!same)
+      fail(@"挂载点已变化，请刷新。");
+    output(@{@"readable" : @YES});
+    return;
+  }
+  fail(@"请先确认网络共享已挂载。");
+}
 static void run(void) {
   NSDictionary *q = [NSJSONSerialization
       JSONObjectWithData:[[NSFileHandle fileHandleWithStandardInput]
@@ -36,6 +76,10 @@ static void run(void) {
                  options:0
                    error:nil];
   NSString *op = q[@"op"];
+  if ([op isEqual:@"checkAccess"]) {
+    checkAccess(q[@"path"]);
+    return;
+  }
   if ([op isEqual:@"make"]) {
     NSString *path = q[@"path"];
     BOOL dir = NO;
