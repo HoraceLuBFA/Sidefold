@@ -54,7 +54,9 @@ def initialize():
 
 
 def groups():
-    return Groups(ROOT, run, target, ROOT.parent / "Dividers" if DEMO else None)
+    return Groups(
+        ROOT, run, target, ROOT.parent / "Dividers" if DEMO else None, native=not DEMO
+    )
 
 
 def run(op, **kw):

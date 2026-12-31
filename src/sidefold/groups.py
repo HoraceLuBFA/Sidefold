@@ -8,6 +8,7 @@ and preview are read-only. Mutations are serialized by the editor.
 import os
 import re
 import stat
+import time
 import uuid
 from pathlib import Path
 
@@ -204,7 +205,7 @@ def split_order(order):
 
 
 class Groups:
-    def __init__(self, data, run, target, default_root=None):
+    def __init__(self, data, run, target, default_root=None, *, native=False):
         self.data = data
         self.cfg = data / "groups.json"
         self.journal = data / "group-recovery.json"
@@ -212,6 +213,7 @@ class Groups:
         self.default_root = default_root or Path.home() / "Sidefold Dividers"
         self.run = run
         self.target = target
+        self.native = native
 
     def root(self, value, existing=False):
         if (
@@ -882,6 +884,47 @@ class Groups:
                 warnings.append(f"保留了目录“{p.name}”，请检查其中的内容。")
         return warnings
 
+    @staticmethod
+    def _relocated(old, new):
+        originals = {g["id"]: g["identity"] for g in old["groups"]}
+        retained = [g["identity"] for g in new["groups"]]
+        return {
+            g["id"]
+            for g in new["groups"]
+            if g["id"] in originals and originals[g["id"]] not in retained
+        }
+
+    def _confirm_retirement(self, expected, relocated):
+        # Finder may invalidate a recently retargeted item when it observes the
+        # old directory disappearing. Only repair that precise, bounded case.
+        if self.native:
+            time.sleep(0.45)
+        current = self.run("list")
+
+        def signature(rows):
+            return [(r["id"], r["data"]) for r in rows]
+
+        lost = {r["id"] for r in expected}.difference(r["id"] for r in current)
+        if signature(expected) == signature(current):
+            return []
+        if (
+            lost
+            and lost <= relocated
+            and signature(current)
+            == signature([r for r in expected if r["id"] not in lost])
+        ):
+            cfg = self.load()
+            missing = {g["key"] for g in cfg["groups"] if g["id"] in lost}
+            if all(
+                i["kind"] == "missing" and i["key"] in missing
+                for i in self.inspect(current, cfg)
+            ) and all(
+                folder_identity(Path(cfg["root"]) / g["file"]) == g["identity"]
+                for g in cfg["groups"]
+            ):
+                return self.repair(current, fingerprint(self.capture(current, cfg)))
+        return ["清理后访达列表发生变化，请在分组管理中核对。"]
+
     def commit(self, raw, state, desired, mode):
         if self.journal.exists():
             raise Problem("请先完成上一次恢复。")
@@ -909,6 +952,11 @@ class Groups:
         try:
             desired = {**desired, "config": self._prepare(tx, desired, raw)}
             final = self._sync(raw, tx, desired)
+            relocated = self._relocated(state["config"], desired["config"])
+            if relocated and self.native:
+                # Allow the Finder file observers to switch to the new folders.
+                time.sleep(0.8)
+                final = self.run("list")
             if any(
                 i["kind"] != "content" for i in self.inspect(final, desired["config"])
             ):
@@ -945,7 +993,13 @@ class Groups:
                     else "请检查目录权限和访达响应。"
                 )
             ) from exc
-        return self._cleanup(state["config"], actual["config"])
+        warnings = self._cleanup(state["config"], actual["config"])
+        if relocated and not warnings:
+            try:
+                warnings.extend(self._confirm_retirement(final, relocated))
+            except (Problem, OSError):
+                warnings.append("分组已提交，请在分组管理中复核标题和目录。")
+        return warnings
 
     def recover(self):
         tx = read(self.journal)

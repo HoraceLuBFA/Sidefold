@@ -216,6 +216,41 @@ class Cases(unittest.TestCase):
         self.undo()
         self.assertEqual(len(list(prior.iterdir())), 2)
 
+    def test_retargeted_header_lost_after_retirement(self):
+        self.setup_groups()
+        original = self.f("list")
+        original_cleanup = self.groups._cleanup
+
+        def remove_header(old, new):
+            result = original_cleanup(old, new)
+            self.groups._cleanup = original_cleanup
+            self.f.rows.pop(0)
+            return result
+
+        self.groups._cleanup = remove_header
+        self.assertFalse(self.commit(self.request([("a", "A"), ("b", "B")])))
+        self.assertNotEqual(self.f.rows[0]["id"], original[0]["id"])
+        self.assertEqual(self.f.rows[1:-1], self.orig)
+        self.assertFalse(self.groups.inspect(self.f.rows))
+        self.undo()
+        self.undo()
+        self.assertEqual(self.f.rows, self.orig)
+
+    def test_late_external_edits_are_preserved(self):
+        self.setup_groups()
+        original_cleanup = self.groups._cleanup
+
+        def concurrent_edit(old, new):
+            result = original_cleanup(old, new)
+            self.f.rows.pop(0)
+            self.f.rows[0]["data"] = "/Example/External"
+            return result
+
+        self.groups._cleanup = concurrent_edit
+        self.assertTrue(self.commit(self.request([("a", "A"), ("b", "B")])))
+        self.assertEqual(self.f.rows[0]["data"], "/Example/External")
+        self.assertEqual(self.groups.inspect(self.f.rows)[0]["kind"], "missing")
+
     def test_case_only_rename_undo_and_rollback(self):
         self.setup_groups()
         old = self.root / "━━ Alpha ━━"
