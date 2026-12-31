@@ -6,7 +6,9 @@ the same order, with the original bookmark bytes, at each step.
 """
 
 import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 from sidefold import editor as app
@@ -16,6 +18,43 @@ from sidefold.storage import atomic, read
 
 def signature(rows):
     return [(row["id"], row["data"], row.get("special", "")) for row in rows]
+
+
+def prepare():
+    """Test a disposable hosted desktop after its first actual Finder launch."""
+    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise SystemExit("Only available on a temporary GitHub-hosted machine")
+    assert not app.ROOT.exists()
+    folder = Path.home() / "Library/Application Support/com.apple.sharedfilelist"
+
+    def status(stage):
+        one = app.run("list")
+        two = app.run("list")
+        on_disk = any(folder.glob("com.apple.LSSharedFileList.FavoriteItems.sfl*"))
+        print(
+            stage,
+            "items",
+            len(two),
+            "stable",
+            signature(one) == signature(two),
+            "persisted",
+            on_disk,
+            flush=True,
+        )
+        return signature(one) == signature(two) and on_disk
+
+    status("Login")
+    subprocess.run(
+        ["/usr/bin/open", "-g", "-a", "Finder", str(app.ROOT.parent)],
+        timeout=15,
+        check=True,
+    )
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        time.sleep(1)
+        if status("Finder"):
+            return
+    raise AssertionError("The temporary account has no persistent Finder list")
 
 
 def check():
@@ -120,4 +159,6 @@ if __name__ == "__main__":
         or app.ROOT.name != "Roundtrip"
     ):
         raise SystemExit("Explicit scratch directory and opt-in required.")
-    {"exercise": exercise, "finish": finish, "restore": restore}[sys.argv[1]]()
+    {"exercise": exercise, "finish": finish, "restore": restore, "prepare": prepare}[
+        sys.argv[1]
+    ]()

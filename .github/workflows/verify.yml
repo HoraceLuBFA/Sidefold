@@ -47,5 +47,7 @@ jobs:
           export SIDEFOLD_NATIVE_TEST=1 PYTHONPATH="$PWD/src"
           scratch="$(mktemp -d "$RUNNER_TEMP/Sidefold.XXXXXXXX")"
           export SIDEFOLD_HOME="$(cd "$scratch" && pwd -P)/Roundtrip"
+          # A bare CI login may never have shown its first Finder window.
+          "$PYTHON" tests/native_roundtrip.py prepare
           "$PYTHON" tests/native_roundtrip.py exercise
           "$PYTHON" tests/native_roundtrip.py finish
